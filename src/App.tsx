@@ -1,277 +1,698 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import Court from './zenith-court'
-import { athletesSeed, clubsSeed, competitionsSeed, matchesSeed, entriesSeed, dates, dateLabel, fixture, phases, roles, sports, uid, type Athlete, type Club, type Competition, type Entry, type Match, type Role, type Sport, type Stay } from './zenith-data'
-import { Brand, Btn, Crest, Empty, HeroArt, Icon, Label, LiveCard, Modal, Panel, ScheduleRow, Tag, TitleRow, field, sportIcon } from './zenith-ui'
+import {
+  MY_CLUB, SPORTS, athletesSeed, clock, clubsSeed, competitionsSeed, dateLabel, dates, entriesSeed, fixture, formatOf, matchesSeed, pad, phases, rank, roles, sportKpis, sports, staysSeed, uid,
+  type Athlete, type Club, type Competition, type Entry, type EntryStatus, type Match, type Role, type Settings, type Sport, type SportFilter, type Stay,
+} from './zenith-data'
+import { Brand, Btn, Crest, Digit, Empty, Icon, Label, Modal, PageTitle, Panel, Skeleton, Table, Tag, field } from './zenith-ui'
 
-const nav = [
-  ['Visão geral','/','grid'],['Competições','/competicoes','trophy'],['Clubes & atletas','/clubes','users'],['Inscrições','/inscricoes','file'],['Tabela & chaves','/tabelas','bracket'],['CourtScore','/partidas','activity'],['Resultados','/resultados','shield'],
+type Scenario = 'normal' | 'loading' | 'empty' | 'denied' | 'error'
+type Draft = { kind: string; id?: string; context?: string }
+
+const NAV = [
+  { label: 'Visão geral', path: '/', icon: 'grid' },
+  { label: 'Competições & Inscrições', path: '/competicoes', icon: 'trophy' },
+  { label: 'Clubes & Atletas', path: '/clubes', icon: 'users' },
+  { label: 'Tabela & Chaveamento', path: '/tabelas', icon: 'bracket' },
+  { label: 'Operar partida', path: '/partidas', icon: 'activity' },
+  { label: 'Resultados & Boletim', path: '/resultados', icon: 'file' },
 ]
-const secondary = [['Hospedagem JIFS','/hospedagens','bed'],['Administração','/administracao','settings'],['Portal público','/portal','globe']]
-const profiles = {Administrador:['Marina Costa','MC'],Organizador:['Diego Almeida','DA'],'Gestor de Clube':['Renata Lopes','RL']}
-const docNames=['Identificação dos atletas','Documentação da equipe','Confirmação do responsável']
-const jifsDocs=['Documentação médica','Plano de saúde','Autorização de menores']
-const adminSeed:Record<string,string[][]>={Usuários:[['Marina Costa','Administradora'],['Diego Almeida','Organizador'],['Renata Lopes','Gestora de Clube']],Planos:[['Arena Pro','Ativo'],['Clube Base','Ativo']],Assinaturas:[['Circuito da Serra','Arena Pro'],['Aurora FC','Clube Base']],Faturas:[['FAT-038 · R$ 289,00','Pago'],['FAT-043 · R$ 149,00','Em aberto']],Patrocínios:[['Arena Energia','Copa Zenith'],['Circuito Brasil','JIFS Regional']],Auditoria:[['Ambiente demonstrativo iniciado','Sistema']]}
-const getPath=()=>window.location.hash.slice(1)||window.location.pathname||'/'
-const go=(path:string)=>{window.location.hash=path}
-const heading=(path:string)=>[...nav,...secondary].find(([,key])=>key===path)?.[0] || 'Mesa de operação'
-type Draft = {kind:string; id?:string; context?:string}
-type Scenario='normal'|'empty'|'error'|'loading'|'denied'
+const DOCS = ['Ficha de inscrição', 'Elenco documentado', 'Termo do responsável']
+const JIFS_DOCS = ['Doc. médica', 'Plano de saúde', 'Autorização (menor)']
+const PEOPLE: Record<Role, [string, string, string]> = { Administrador: ['Marina Costa', 'MC', 'marina@zenith.app'], Organizador: ['Diego Almeida', 'DA', 'diego@fmfs.org.br'], 'Gestor de Clube': ['Renata Lopes', 'RL', 'renata@auroraec.com.br'] }
+const ADMIN_HEAD: Record<string, string[]> = { Usuários: ['Nome', 'Perfil', 'E-mail'], Planos: ['Plano', 'Limite', 'Valor'], Assinaturas: ['Conta', 'Plano', 'Situação'], Faturas: ['Fatura', 'Valor', 'Situação'], Patrocínios: ['Patrocinador', 'Competição', 'Cota'], Auditoria: ['Ação', 'Perfil', 'Horário'] }
+const ADMIN_SEED: Record<string, string[][]> = {
+  Usuários: [['Marina Costa', 'Administrador', 'marina@zenith.app'], ['Diego Almeida', 'Organizador', 'diego@fmfs.org.br'], ['Paulo Henrique', 'Organizador', 'paulo@ligaserra.com.br'], ['Renata Lopes', 'Gestor de Clube', 'renata@auroraec.com.br']],
+  Planos: [['Arena Pro', '12 competições · 5 modalidades', 'R$ 289/mês'], ['Clube Base', '1 clube · elenco ilimitado', 'R$ 149/mês'], ['Evento JIFS', 'Módulo saúde + hospedagem', 'R$ 690/evento']],
+  Assinaturas: [['Federação Mineira de Futsal', 'Arena Pro', 'Ativa'], ['Aurora EC', 'Clube Base', 'Ativa'], ['Liga da Serra', 'Arena Pro', 'Inadimplente']],
+  Faturas: [['FAT-2026-038', 'R$ 289,00', 'Paga'], ['FAT-2026-043', 'R$ 149,00', 'Em aberto'], ['FAT-2026-044', 'R$ 690,00', 'Vencida']],
+  Patrocínios: [['Arena Energia', 'Copa Zenith de Futsal', 'Master'], ['Circuito Brasil', 'JIFS Regional · Vôlei', 'Apoio'], ['Rede Vital', 'Taça Arena de Handebol', 'Saúde']],
+  Auditoria: [['Token JWT emitido', 'Sistema', '08:02'], ['Súmula FTS-004 aberta', 'Organizador', '13:58']],
+}
+const now = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+const getPath = () => window.location.hash.slice(1) || '/'
+const go = (p: string) => { window.location.hash = p }
+const readSport = (): SportFilter => {
+  try { const s = localStorage.getItem('zenith.sport'); if (s === 'Todas' || sports.includes(s as Sport)) return s as SportFilter } catch { /* armazenamento indisponível */ }
+  return 'Todas'
+}
+const statusTone = (s: EntryStatus) => (s === 'Aprovada' ? 'lime' : s === 'Pendente' ? 'warn' : 'danger')
 
-function PageHead({title,sub,action,eyebrow='PAINEL OPERACIONAL'}:{title:string;sub:string;action?:ReactNode;eyebrow?:string}) {
-  return <div className="flex flex-wrap items-end justify-between gap-4"><div><div className="mb-2 flex items-center gap-2.5 font-mono text-xs font-medium tracking-[.18em] text-acid"><span className="h-0.5 w-5 bg-acid"/>{eyebrow}</div><h1 className="font-display text-[48px] leading-[.94] font-bold tracking-[.01em] uppercase sm:text-[58px]">{title}</h1><p className="mt-2.5 text-muted sm:text-[15px]">{sub}</p></div>{action}</div>
-}
-function List({children}:{children:ReactNode}){return <Panel className="divide-y divide-line">{children}</Panel>}
-function RecordRow({left,children,actions}:{left?:ReactNode;children:ReactNode;actions?:ReactNode}){
-  return <div className="flex min-h-17 flex-wrap items-center gap-3 px-4 py-2.5 sm:px-5">{left}<div className="min-w-[140px] flex-1">{children}</div>{actions&&<div className="flex flex-wrap items-center gap-2">{actions}</div>}</div>
-}
-function SportFilter({value,onChange}:{value:string;onChange:(v:string)=>void}){
-  return <select aria-label="Filtrar modalidade" className={field} value={value} onChange={e=>onChange(e.target.value)}><option value="">Todas as modalidades</option>{sports.map(s=><option key={s}>{s}</option>)}</select>
-}
-function App() {
-  const [path,setPath]=useState(getPath),[role,setRole]=useState<Role>('Administrador'),[session,setSession]=useState<'ready'|'expired'|'out'>('ready')
-  const [menu,setMenu]=useState(false),[drawer,setDrawer]=useState(false),[notice,setNotice]=useState(false),[scenario,setScenario]=useState<Scenario>('normal')
-  const [competitions,setCompetitions]=useState(competitionsSeed),[clubs,setClubs]=useState(clubsSeed),[athletes,setAthletes]=useState(athletesSeed),[matches,setMatches]=useState(matchesSeed),[entries,setEntries]=useState(entriesSeed)
-  const [stays,setStays]=useState<Stay[]>([{id:'HOS-21',delegation:'Atlas Vôlei',location:'Residência Campus Centro',beds:'14'},{id:'HOS-22',delegation:'Norte Vôlei',location:'Hotel Vila Nova',beds:'12'}])
-  const [admin,setAdmin]=useState(adminSeed),[adminTab,setAdminTab]=useState('Usuários')
-  const [sport,setSport]=useState(''),[query,setQuery]=useState(''),[phase,setPhase]=useState(''),[matchStatus,setMatchStatus]=useState(''),[clubTab,setClubTab]=useState('Elenco'),[tableTab,setTableTab]=useState('Grupos')
-  const [selected,setSelected]=useState('copa-zenith'),[preview,setPreview]=useState<Match[]|null>(null),[draft,setDraft]=useState<Draft|null>(null),[formError,setFormError]=useState(''),[toast,setToast]=useState('')
-  useEffect(()=>{const listener=()=>{setPath(getPath());setSport('');setQuery('');setPhase('');setMatchStatus('');setClubTab('Elenco');setTableTab('Grupos');setPreview(null);setDraft(null);setDrawer(false);setMenu(false);setNotice(false);window.scrollTo(0,0)};window.addEventListener('hashchange',listener);return()=>window.removeEventListener('hashchange',listener)},[])
-  useEffect(()=>{if(!toast)return;const timer=window.setTimeout(()=>setToast(''),3800);return()=>window.clearTimeout(timer)},[toast])
-  useEffect(()=>{if(scenario!=='loading')return;const timer=window.setTimeout(()=>setScenario('normal'),1100);return()=>window.clearTimeout(timer)},[scenario])
-  useEffect(()=>{if(!drawer&&!menu&&!notice)return;const close=(e:KeyboardEvent)=>{if(e.key==='Escape'){setDrawer(false);setMenu(false);setNotice(false)}};window.addEventListener('keydown',close);return()=>window.removeEventListener('keydown',close)},[drawer,menu,notice])
-  const isAdmin=role==='Administrador', manager=role==='Gestor de Clube', isPublic=path==='/portal'
-  const club=(id:string)=>clubs.find(c=>c.id===id), comp=(id:string)=>competitions.find(c=>c.id===id)
-  const visibleComps=competitions.filter(c=>isAdmin||(manager?c.open||entries.some(e=>e.club==='aurora'&&e.competition===c.id):c.own))
-  const visibleEntries=entries.filter(e=>visibleComps.some(c=>c.id===e.competition)&&(!manager||e.club==='aurora'))
-  const visibleClubs=clubs.filter(c=>!manager||c.id==='aurora')
-  const visibleAthletes=athletes.filter(a=>visibleClubs.some(c=>c.id===a.club))
-  const visibleMatches=matches.filter(m=>isPublic||((!manager||m.home==='aurora'||m.away==='aurora')&&visibleComps.some(c=>c.id===m.competition)))
-  const live=visibleMatches.filter(m=>m.status==='live'), upcoming=visibleMatches.filter(m=>m.status==='next').sort((a,b)=>(a.day+a.time).localeCompare(b.day+b.time)), pending=visibleEntries.filter(e=>e.status==='Pendente')
-  const hasJifs=!manager&&visibleComps.some(c=>c.jifs)
-  const route=path.split('/').filter(Boolean)
-  const clubDetail=route[0]==='clubes'&&route[1]?club(route[1]):undefined
-  const compDetail=route[0]==='competicoes'&&route[1]?comp(route[1]):undefined
-  const bulletin=route[0]==='campeonatos'&&route[2]==='boletim'?comp(route[1]):undefined
-  const match=route[0]==='partidas'&&route[1]?visibleMatches.find(m=>m.id===route[1]):undefined
-  const updateMatch=useCallback((fn:(m:Match)=>Match)=>setMatches(list=>list.map(m=>m.id===route[1]?fn(m):m)),[route[1]])
-  const denied=(route[0]==='clubes'&&!!route[1]&&manager&&route[1]!=='aurora')||(!!compDetail&&!visibleComps.includes(compDetail))||(!!bulletin&&!visibleComps.includes(bulletin))||(path==='/administracao'&&!isAdmin)||(path==='/hospedagens'&&!hasJifs)||(path==='/tabelas'&&manager)||(route[0]==='partidas'&&manager&&!match)
-  const title=clubDetail?.name||compDetail?.name||(bulletin?'Boletim oficial':heading(path))
-  const open=(kind:string,id?:string,context?:string)=>{setFormError('');setDraft({kind,id,context})}
-  const report=(msg:string)=>{setToast(msg);setAdmin(old=>({...old,Auditoria:[[msg,role],...old.Auditoria]}))}
-  const nameOf=(id:string)=>club(id)?.name||'A definir'
-  const compName=(id:string)=>comp(id)?.name||'Competição'
-  const toMatch=(id:string)=>go(`/partidas/${id}`)
-  const search=(str:string)=>str.toLocaleLowerCase('pt-BR').includes(query.trim().toLocaleLowerCase('pt-BR'))
-  const empty=<Empty/>
-  const scoped=visibleMatches.filter(m=>(!sport||m.sport===sport)&&(!phase||m.phase===phase)&&(!matchStatus||m.status===matchStatus))
-  const tableComp=visibleComps.find(c=>c.id===selected)||visibleComps[0]
-  const tableRows=(c:Competition)=>visibleMatches.filter(m=>m.competition===c.id)
-  function exportCsv(rows: Match[]) {
-    const csv=[['ID','Competição','Modalidade','Fase','Mandante','Visitante','Placar mandante','Placar visitante'],...rows.map(m=>[m.id,compName(m.competition),m.sport,m.phase,nameOf(m.home),nameOf(m.away),m.score[0],m.score[1]])].map(row=>row.map(v=>`"${String(v).replaceAll('"','""')}"`).join(';')).join('\r\n')
-    const url=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}))
-    const a=document.createElement('a');a.href=url;a.download='zenith-resultados.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
-  }
-  function previewSchedule(c:Competition) {
-    const ids=[...new Set(visibleEntries.filter(e=>e.competition===c.id&&e.status==='Aprovada').map(e=>e.club))]
-    const pairs:Match[]=[]
-    ids.forEach((home,i)=>ids.slice(i+1).forEach(away=>pairs.push(fixture(`${uid('TAB')}-${pairs.length}`,{...c,phase:phases[0]},home,away,'next',pairs.length+1,'18:00','Arena Central'))))
-    setPreview(pairs)
-  }
-  function generate(c:Competition) {
-    if(!preview?.length)return
-    const old=matches.filter(m=>m.competition===c.id), kept=old.filter(m=>m.status!=='next').length
-    setMatches(all=>[...all.filter(m=>m.competition!==c.id||m.status!=='next'),...preview]);setPreview(null);setDraft(null);report(`Tabela gerada. ${kept} partida(s) em andamento ou encerrada(s) preservada(s).`)
-  }
-  function advance(c:Competition) {
-    const current=tableRows(c).filter(m=>m.phase===c.phase)
-    if(!current.length||current.some(m=>m.status!=='done')){setToast('Encerre as partidas da fase atual antes de avançar.');return}
-    const idx=c.phase===phases[0]?2:phases.indexOf(c.phase)+1
-    if(idx>=phases.length){setToast('A competição já está na final.');return}
-    if(c.phase!==phases[0]&&current.some(m=>m.score[0]===m.score[1])){setToast('Retifique os empates do mata-mata antes de avançar.');return}
-    const qualifiers=c.phase===phases[0]?rank(current).map(r=>r.id).slice(0,4):[...new Set(current.map(m=>m.score[0]>m.score[1]?m.home:m.away))]
-    if(qualifiers.length<2){setToast('Não há dois classificados para avançar.');return}
-    const next=qualifiers.length===2?phases[3]:phases[idx];const newGames:Match[]=[]
-    for(let i=0;i<Math.floor(qualifiers.length/2);i++)newGames.push(fixture(`${uid('CH')}-${i}`,{...c,phase:next},qualifiers[i],qualifiers[qualifiers.length-1-i],'next',i+1,'19:00','Arena Central'))
-    setMatches(all=>[...all,...newGames]);setCompetitions(all=>all.map(x=>x.id===c.id?{...x,phase:next}:x));setTableTab('Mata-mata');report(`Fase atualizada: ${next}.`)
-  }
-  function rank(rows:Match[]){
-    const stats=new Map<string,{id:string;j:number;v:number;saldo:number;pts:number}>()
-    rows.filter(m=>m.status==='done').forEach(m=>[m.home,m.away].forEach((id,i)=>{const r=stats.get(id)||{id,j:0,v:0,saldo:0,pts:0};const dif=m.score[i]-m.score[1-i];r.j++;r.v+=Number(dif>0);r.saldo+=dif;r.pts+=dif>0?3:dif===0?1:0;stats.set(id,r)}))
-    return [...stats.values()].sort((a,b)=>b.pts-a.pts||b.saldo-a.saldo)
-  }
-  function standings(rows:Match[]) {
-    const stats=rank(rows)
-    return <Panel><TitleRow icon="bracket" title="Classificação"/>{!stats.length?<p className="p-5 text-muted">A classificação será calculada a partir dos jogos encerrados.</p>:<table className="w-full text-left tabular-nums"><thead className="border-b border-line text-muted"><tr>{['#','Equipe','J','V','SG','Pts'].map(h=><th key={h} className="px-2 py-3 sm:px-4" scope="col">{h}</th>)}</tr></thead><tbody>{stats.map((r,i)=><tr key={r.id} className="border-b border-line last:border-0"><td className="px-2 py-3 text-muted sm:px-4">{i+1}</td><th scope="row" className="px-2 sm:px-4">{nameOf(r.id)}</th>{[r.j,r.v,r.saldo,r.pts].map((n,k)=><td key={k} className={`px-2 sm:px-4 ${k===3?'font-bold text-acid':''}`}>{n}</td>)}</tr>)}</tbody></table>}</Panel>
-  }
-  const entryRows=(list:Entry[],compact=false)=><List>{list.map(e=><RecordRow key={e.id} left={<Crest club={club(e.club)}/>} actions={<><Tag tone={e.status==='Pendente'?'warn':e.status==='Aprovada'?'lime':'neutral'}>{e.status}</Tag><Btn kind="ghost" onClick={()=>open('Inscrição',e.id)} aria-label={`${compact?'Revisar':'Abrir'} inscrição de ${nameOf(e.club)}`}><Icon name="chevron" size={16}/></Btn></>}><strong>{nameOf(e.club)}</strong><p className="text-muted">{compName(e.competition)} <span className="font-mono">· {e.id}</span></p></RecordRow>)}</List>
-  const resultsRows=(list:Match[],actions=true)=>list.length?<List>{list.map(m=><RecordRow key={m.id} left={<Icon name={sportIcon(m.sport)} className="text-acid"/>} actions={<><span className="font-display text-[26px] font-bold tabular-nums text-acid">{m.score.join(' : ')}</span>{actions&&<Btn onClick={()=>toMatch(m.id)}>Súmula</Btn>}</>}><strong>{nameOf(m.home)} × {nameOf(m.away)}</strong><p className="text-muted">{compName(m.competition)} · {m.sport} · {m.phase}</p></RecordRow>)}</List>:empty
-  const tabs=(labels:string[],current:string,choose:(s:string)=>void)=><div aria-label="Visualização" className="flex flex-wrap gap-1.5">{labels.map(s=><Btn kind={current===s?'lime':'normal'} aria-pressed={current===s} key={s} onClick={()=>choose(s)}>{s}</Btn>)}</div>
-
-  function dashboard() {
-    const kpis=[
-      {icon:'trophy',value:visibleComps.length,label:manager?'Competições disponíveis':'Competições ativas',detail:'Temporada atual',path:'/competicoes'},
-      {icon:'activity',value:live.length,label:'Partidas ao vivo',detail:'Em andamento agora',path:manager?'/resultados':'/partidas'},
-      {icon:'users',value:manager?visibleAthletes.length:visibleClubs.length,label:manager?'Atletas do clube':'Clubes cadastrados',detail:manager?'Elenco · Aurora FC':'Base de clubes',path:manager?'/clubes/aurora':'/clubes'},
-      {icon:'file',value:pending.length,label:'Inscrições pendentes',detail:manager?'Acompanhar solicitações':'Aguardando revisão',path:'/inscricoes'},
-    ]
-    return <>
-      <PageHead title="Visão geral" sub={manager?'Acompanhe o elenco, as inscrições e os jogos do Aurora FC.':'Acompanhe suas competições, partidas e pendências em um só lugar.'} action={<Btn kind="lime" onClick={()=>manager?open('Nova inscrição'):open('Nova competição')}><Icon name="plus"/>{manager?'Nova inscrição':'Nova competição'}</Btn>}/>
-      <section className="relative isolate min-h-[208px] overflow-hidden rounded-[5px] border border-[#343e26] bg-[#10150e]">
-        <HeroArt/><div className="relative z-10 flex min-h-[208px] flex-col items-start justify-center px-5 py-5 sm:px-7"><span className="mb-2 inline-flex items-center gap-2 font-mono text-xs uppercase tracking-[.17em] text-acid"><Icon name="radio" size={16}/> Central de operações</span><h2 className="font-display text-[40px] leading-[.9] font-bold tracking-wide uppercase sm:text-[51px]">O jogo <span className="text-acid">não para.</span></h2><p className="mt-2.5 max-w-[320px] text-ink">Da primeira inscrição ao apito final.</p><Btn kind="normal" className="mt-3 border-[#506036] bg-[#181f12]" onClick={()=>go(manager?'/resultados':'/partidas')}><Icon name="activity" size={16}/>{manager?'Acompanhar resultados':'Abrir CourtScore'}<Icon name="arrowUp" size={15}/></Btn></div>
-        <span aria-hidden="true" className="absolute top-3 right-4 hidden border border-[#435135] bg-[#171e12] px-2 py-1 font-mono text-xs tracking-wide text-[#d3e5bd] sm:block">ZENITH / OPS</span>
-      </section>
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4">{kpis.map((k,i)=><button key={k.label} onClick={()=>go(k.path)} className="relative grid min-w-0 gap-1 rounded-[5px] border border-line bg-panel p-3.5 text-left hover:border-acid sm:px-4"><span className="flex items-center justify-between gap-2"><span className={`inline-grid size-8 place-items-center rounded-[3px] border ${i===1?'border-[#435522] bg-[#233211] text-acid':i===3?'border-[#4b3d26] bg-[#241e14] text-alert':'border-line bg-[#1b211b] text-muted'}`}><Icon name={k.icon} size={17}/></span><Icon name="arrowUp" size={15} className="text-muted"/></span><strong className={`font-display text-[39px] leading-none font-bold tabular-nums ${i===1?'text-acid':''}`}>{String(k.value).padStart(2,'0')}</strong><span className="font-bold leading-tight">{k.label}</span><span className="text-muted">{k.detail}</span></button>)}</div>
-      <div className="grid gap-4 lg:grid-cols-[1.16fr_1fr]">
-        <Panel><TitleRow icon="radio" title="Ao vivo agora" meta={<Tag tone="lime" dot>{live.length} ao vivo</Tag>} action={<Btn kind="ghost" onClick={()=>go(manager?'/resultados':'/partidas')} aria-label="Todas as partidas"><Icon name="arrow" size={17}/></Btn>}/><div className="space-y-2.5 p-3 sm:p-4">{live.length?live.slice(0,3).map(m=><LiveCard key={m.id} m={m} club={club} competition={compName(m.competition)} onClick={()=>toMatch(m.id)}/>):<p className="p-2 text-muted">Sem partidas ao vivo no momento.</p>}</div></Panel>
-        <Panel><TitleRow icon="calendar" title="Próximos jogos" action={<Btn kind="ghost" onClick={()=>go('/partidas')} className="text-acid">Ver agenda <Icon name="arrow" size={15}/></Btn>}/>{upcoming.length?upcoming.slice(0,3).map(m=><ScheduleRow key={m.id} m={m} club={club} onClick={()=>toMatch(m.id)}/>):<p className="p-5 text-muted">Nenhum jogo agendado.</p>}</Panel>
-      </div>
-      <Panel><TitleRow icon="file" title="Inscrições pendentes" meta={<Tag tone="warn">{pending.length} pendentes</Tag>} action={<Btn kind="ghost" onClick={()=>go('/inscricoes')}>Ver inscrições <Icon name="arrow" size={15}/></Btn>}/><div className="p-3 sm:p-4">{pending.length?entryRows(pending.slice(0,3),true):<p className="p-2 text-muted">Nenhuma inscrição pendente.</p>}</div></Panel>
-    </>
-  }
-  function save(e:FormEvent<HTMLFormElement>){
-    e.preventDefault();if(!draft)return
-    const data=new FormData(e.currentTarget),v=(k:string)=>String(data.get(k)||'').trim(),k=draft.kind
-    if(data.has('name')&&v('name').length<2){setFormError('Informe um nome com pelo menos dois caracteres.');return}
-    if(k.includes('competição')){
-      const old=comp(draft.id||'');if(competitions.some(c=>c.name.toLowerCase()===v('name').toLowerCase()&&c.id!==old?.id)){setFormError('Já existe uma competição com esse nome.');return}
-      const next:Competition={id:old?.id||uid('CMP'),name:v('name'),sport:v('sport') as Sport,phase:old?.phase||v('phase'),rules:v('rules'),open:data.has('open'),own:old?.own??true,jifs:data.has('jifs')}
-      if(old&&old.sport!==next.sport&&matches.some(m=>m.competition===old.id)){setFormError('A modalidade não pode mudar após o cadastro de partidas.');return}
-      setCompetitions(all=>old?all.map(c=>c.id===old.id?next:c):[...all,next]);report(`${next.name}: competição salva.`);go(`/competicoes/${next.id}`)
-    } else if(k.includes('clube')){
-      const old=club(draft.id||'');const next:Club={id:old?.id||uid('CLB'),name:v('name'),city:v('city'),initials:v('initials').toUpperCase(),color:old?.color||'#c8f793'}
-      setClubs(all=>old?all.map(c=>c.id===old.id?next:c):[...all,next]);report('Clube salvo.');go(`/clubes/${next.id}`)
-    } else if(k.includes('atleta')){
-      const old=athletes.find(a=>a.id===draft.id)
-      const next:Athlete={id:old?.id||uid('ATL'),name:v('name'),club:manager?'aurora':v('club'),sport:v('sport') as Sport,status:v('status'),docs:old?.docs||[false,false,false]}
-      setAthletes(all=>old?all.map(a=>a.id===old.id?next:a):[...all,next]);report('Atleta salvo.')
-    } else if(k==='Nova inscrição'){
-      const team=manager?'aurora':v('club'), cid=v('competition')
-      if(visibleEntries.some(r=>r.club===team&&r.competition===cid&&r.status!=='Rejeitada')){setFormError('Este clube já tem uma inscrição ativa na competição.');return}
-      if(!comp(cid)?.open){setFormError('As inscrições desta competição estão encerradas.');return}
-      setEntries(all=>[...all,{id:uid('INS'),club:team,competition:cid,status:'Pendente',docs:docNames.map((_,i)=>data.has(`doc${i}`))}]);report('Inscrição enviada para análise.')
-    } else if(k.includes('hospedagem')){
-      const next:Stay={id:draft.id||uid('HOS'),delegation:v('name'),location:v('location'),beds:v('beds')}
-      setStays(all=>draft.id?all.map(s=>s.id===draft.id?next:s):[...all,next]);report('Hospedagem salva.')
-    } else if(k==='Agendar partida'){
-      setMatches(all=>all.map(m=>m.id===draft.id?{...m,day:v('day'),time:v('time'),court:v('court')}:m));report('Agendamento atualizado.')
-    } else if(k==='Registro administrativo'){
-      setAdmin(old=>({...old,[adminTab]:[...old[adminTab],[v('name'),v('status')]]}));report(`Registro adicionado em ${adminTab.toLowerCase()}.`)
-    }
-    setDraft(null)
-  }
-  function editor(){
-    if(!draft)return null
-    const k=draft.kind, c=comp(draft.id||''),cl=club(draft.id||''),ath=athletes.find(a=>a.id===draft.id),en=visibleEntries.find(e=>e.id===draft.id),st=stays.find(s=>s.id===draft.id),m=matches.find(m=>m.id===draft.id)
-    const close=()=>setDraft(null)
-    const input=(name:string,key:string,value='',type='text')=><Label name={name}><input name={key} type={type} defaultValue={value} required min={type==='number'?1:undefined} maxLength={key==='initials'?3:undefined} className={field}/></Label>
-    const select=(name:string,key:string,options:[string,string][],value?:string)=><Label name={name}><select name={key} defaultValue={value} className={field} required>{options.length?options.map(([id,label])=><option value={id} key={id}>{label}</option>):<option value="">Nenhuma opção disponível</option>}</select></Label>
-    const check=(name:string,key:string,checked=false)=><label className="flex min-h-11 items-center gap-2"><input name={key} type="checkbox" defaultChecked={checked} className="size-5 accent-acid"/>{name}</label>
-    const teamSelect=select('Clube','club',visibleClubs.map(c=>[c.id,c.name]),ath?.club||draft.context)
-    return <Modal title={k} onClose={close}>
-      {k==='Confirmar regeneração'?<div className="grid gap-4"><p>{tableComp&&tableRows(tableComp).filter(m=>m.status==='next').length} partida(s) agendada(s) serão substituídas. Partidas ao vivo e encerradas serão preservadas.</p><Btn kind="danger" onClick={()=>tableComp&&generate(tableComp)}>Confirmar regeneração</Btn></div>:
-      k==='Excluir hospedagem'?<div className="grid gap-4"><p>Excluir a hospedagem de <strong>{st?.delegation}</strong>?</p><Btn kind="danger" onClick={()=>{setStays(all=>all.filter(x=>x.id!==draft.id));close();report('Hospedagem excluída.')}}>Excluir hospedagem</Btn></div>:
-      k==='Inscrição'&&en?<div className="grid gap-3"><p className="font-bold">{nameOf(en.club)} · {compName(en.competition)}</p><Tag tone={en.status==='Pendente'?'warn':'neutral'}>{en.status}</Tag><h3 className="font-bold">Checklist da inscrição</h3>{docNames.map((doc,i)=><label key={doc} className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={en.docs[i]} disabled={!manager||en.status!=='Pendente'} className="size-5 accent-acid" onChange={()=>setEntries(all=>all.map(x=>x.id===en.id?{...x,docs:x.docs.map((d,j)=>i===j?!d:d)}:x))}/>{doc}</label>)}{formError&&<p className="text-alert" role="alert">{formError}</p>}{!manager&&en.status==='Pendente'&&<div className="flex gap-2">{(['Rejeitada','Aprovada'] as const).map(status=><Btn key={status} kind={status==='Aprovada'?'lime':'danger'} onClick={()=>{if(status==='Aprovada'&&!en.docs.every(Boolean)){setFormError('As pendências do checklist precisam ser resolvidas antes da aprovação.');return}setEntries(all=>all.map(x=>x.id===en.id?{...x,status}:x));close();report(`Inscrição ${status.toLowerCase()}.`)}}>{status==='Aprovada'?'Aprovar':'Rejeitar'}</Btn>)}</div>}</div>:
-      <form className="grid gap-3" onSubmit={save}>
-        {k.includes('competição')&&<>{input('Nome da competição','name',c?.name)}<div className="grid gap-3 sm:grid-cols-2">{select('Modalidade','sport',sports.map(s=>[s,s]),c?.sport)}{c?<div><span className="block pb-2 font-semibold">Fase atual</span><Tag>{c.phase}</Tag></div>:select('Fase inicial','phase',phases.map(s=>[s,s]))}</div><Label name="Regulamento"><textarea name="rules" required defaultValue={c?.rules} className={`${field} py-2`} rows={3}/></Label>{check('Inscrições abertas','open',c?.open??true)}{check('Ativar módulo JIFS','jifs',c?.jifs)}</>}
-        {k.includes('clube')&&<>{input('Nome do clube','name',cl?.name)}{input('Cidade','city',cl?.city)}{input('Sigla','initials',cl?.initials)}</>}
-        {k.includes('atleta')&&<>{input('Nome do atleta','name',ath?.name)}{teamSelect}{select('Modalidade','sport',sports.map(s=>[s,s]),ath?.sport)}{select('Situação','status',['Regular','Pendente','Inativo'].map(s=>[s,s]),ath?.status)}</>}
-        {k==='Nova inscrição'&&<>{teamSelect}{select('Competição','competition',visibleComps.filter(c=>c.open).map(c=>[c.id,c.name]),draft.context)}{docNames.map((d,i)=> <div key={d}>{check(d,`doc${i}`)}</div>)}</>}
-        {k.includes('hospedagem')&&<>{input('Delegação ou equipe','name',st?.delegation)}{input('Local da hospedagem','location',st?.location)}{input('Número de vagas','beds',st?.beds,'number')}</>}
-        {k==='Agendar partida'&&<>{input('Data','day',m?.day,'date')}{input('Hora','time',m?.time,'time')}{input('Quadra ou local','court',m?.court)}</>}
-        {k==='Registro administrativo'&&<>{input('Nome ou referência','name')}{input('Situação ou descrição','status')}</>}
-        {formError&&<p role="alert" className="rounded border border-[#775642] bg-[#271c15] p-3 text-alert">{formError}</p>}
-        <div className="mt-2 flex justify-end gap-2"><Btn type="button" onClick={close}>Cancelar</Btn><Btn type="submit" kind="lime">Salvar</Btn></div>
-      </form>}
-    </Modal>
-  }
-  function workspace(){
-    if(denied||scenario==='denied')return <Empty type="denied" detail={manager?'O gestor tem acesso apenas aos dados do próprio clube (Aurora FC) e às suas partidas e inscrições.':undefined} action={<Btn onClick={()=>{setScenario('normal');go('/')}}>Voltar à visão geral</Btn>}/>
-    if(scenario==='error')return <Empty type="error" action={<Btn kind="lime" onClick={()=>setScenario('loading')}>Tentar novamente</Btn>}/>
-    if(scenario==='empty')return <Empty action={<Btn onClick={()=>setScenario('normal')}>Restaurar dados de demonstração</Btn>}/>
-    if(scenario==='loading')return <Panel className="space-y-4 p-5"><span role="status">Carregando dados de demonstração…</span>{[1,2,3,4].map(x=><div key={x} className="h-12 animate-pulse rounded bg-line"/>)}</Panel>
-    if(path==='/')return dashboard()
-    if(path==='/competicoes') {
-      const list=visibleComps.filter(c=>(!sport||c.sport===sport)&&search(c.name))
-      return <><PageHead title="Competições" sub="Gerencie modalidades, regulamentos e fases da temporada." action={!manager&&<Btn kind="lime" onClick={()=>open('Nova competição')}><Icon name="plus"/>Nova competição</Btn>}/><div className="grid gap-3 sm:grid-cols-2"><input aria-label="Buscar competição" placeholder="Buscar competição…" className={field} value={query} onChange={e=>setQuery(e.target.value)}/><SportFilter value={sport} onChange={setSport}/></div>{list.length?<List>{list.map(c=><RecordRow key={c.id} left={<Icon name={sportIcon(c.sport)} className="text-acid"/>} actions={<><Tag tone={c.open?'lime':'neutral'}>{c.open?'Inscrições abertas':'Encerradas'}</Tag><Btn onClick={()=>go(`/competicoes/${c.id}`)}>Abrir <Icon name="chevron" size={15}/></Btn></>}><strong>{c.name}</strong><p className="text-muted">{c.sport} · {c.phase}{c.jifs?' · JIFS':''}</p></RecordRow>)}</List>:empty}</>
-    }
-    if(compDetail){
-      const c=compDetail
-      return <><PageHead title={c.name} sub={`${c.sport} · ${c.phase}`} action={manager?(c.open&&<Btn kind="lime" onClick={()=>open('Nova inscrição',undefined,c.id)}>Inscrever meu clube</Btn>):<Btn kind="lime" onClick={()=>open('Editar competição',c.id)}><Icon name="edit"/>Editar competição</Btn>}/><Panel><TitleRow icon="file" title="Regulamento" meta={c.jifs?<Tag tone="lime">JIFS</Tag>:undefined}/><div className="space-y-4 p-5"><p className="whitespace-pre-wrap">{c.rules}</p><div className="flex flex-wrap gap-2">{!manager&&<><Btn onClick={()=>{setCompetitions(all=>all.map(x=>x.id===c.id?{...x,open:!x.open}:x));report(c.open?'Inscrições encerradas.':'Inscrições abertas.')}}>{c.open?'Encerrar inscrições':'Abrir inscrições'}</Btn><Btn onClick={()=>{setSelected(c.id);go('/tabelas')}}>Tabela & chaves</Btn></>}<Btn onClick={()=>go(`/campeonatos/${c.id}/boletim`)}>Boletim oficial <Icon name="arrowUp" size={15}/></Btn></div></div></Panel><h2 className="font-display text-2xl font-bold uppercase">Inscrições da competição</h2>{visibleEntries.some(e=>e.competition===c.id)?entryRows(visibleEntries.filter(e=>e.competition===c.id)):empty}</>
-    }
-    if(path==='/clubes'||clubDetail){
-      const list=visibleClubs.filter(c=>search(`${c.name} ${c.city}`))
-      const members=visibleAthletes.filter(a=>(!clubDetail||a.club===clubDetail.id)&&(!sport||sport===a.sport)&&search(a.name))
-      const showDocs=!!clubDetail&&hasJifs&&visibleEntries.some(e=>e.club===clubDetail.id&&comp(e.competition)?.jifs)
-      return <><PageHead title={clubDetail?.name||'Clubes & atletas'} sub={clubDetail?`${clubDetail.city} · Elenco, vínculos e documentação.`:'Cadastros, elencos e situação dos atletas.'} action={<div className="flex flex-wrap gap-2">{!clubDetail&&!manager&&<Btn onClick={()=>open('Novo clube')}>Novo clube</Btn>}{clubDetail&&<Btn onClick={()=>open('Editar clube',clubDetail.id)}>Editar clube</Btn>}<Btn kind="lime" onClick={()=>open('Novo atleta',undefined,clubDetail?.id)}><Icon name="plus"/>Novo atleta</Btn></div>}/>
-        {tabs(clubDetail?['Elenco',...(showDocs?['Documentação JIFS']:[])]:['Elenco','Clubes'],clubTab,s=>{setClubTab(s);setQuery('')})}
-        <div className="grid gap-3 sm:grid-cols-2"><input aria-label="Buscar registros" placeholder={clubTab==='Clubes'?'Buscar clube ou cidade…':'Buscar atleta…'} className={field} value={query} onChange={e=>setQuery(e.target.value)}/>{clubTab!=='Clubes'&&<SportFilter value={sport} onChange={setSport}/>}</div>
-        {clubTab==='Clubes'?(list.length?<List>{list.map(c=><RecordRow key={c.id} left={<Crest club={c}/>} actions={<Btn onClick={()=>go(`/clubes/${c.id}`)}>Ver clube</Btn>}><strong>{c.name}</strong><p className="text-muted">{c.city} · {visibleAthletes.filter(a=>a.club===c.id).length} atleta(s)</p></RecordRow>)}</List>:empty):members.length?<List>{members.map(a=><RecordRow key={a.id} left={<Crest club={club(a.club)}/>} actions={clubTab==='Documentação JIFS'&&showDocs?<div className="flex flex-wrap gap-2">{jifsDocs.map((d,i)=><label key={d} className="flex min-h-11 items-center gap-1.5"><input type="checkbox" className="size-5 accent-acid" checked={a.docs[i]} onChange={()=>setAthletes(all=>all.map(x=>x.id===a.id?{...x,docs:x.docs.map((val,j)=>i===j?!val:val)}:x))}/>{d}</label>)}</div>:<><Tag tone={a.status==='Regular'?'lime':'warn'}>{a.status}</Tag><Btn onClick={()=>open('Editar atleta',a.id)}>Editar</Btn>{!clubDetail&&<Btn onClick={()=>go(`/clubes/${a.club}`)}>Clube</Btn>}</>}><strong>{a.name}</strong><p className="text-muted">{nameOf(a.club)} · {a.sport} · {a.id}</p></RecordRow>)}</List>:empty}</>
-    }
-    if(path==='/inscricoes'){
-      const list=visibleEntries.filter(e=>(!phase||e.status===phase)&&search(`${nameOf(e.club)} ${compName(e.competition)}`))
-      return <><PageHead title="Inscrições" sub="Confira a fila de inscrições e as pendências documentais." action={<Btn kind="lime" onClick={()=>open('Nova inscrição')}><Icon name="plus"/>Nova inscrição</Btn>}/><div className="grid gap-3 sm:grid-cols-2"><input aria-label="Buscar inscrição" placeholder="Buscar clube ou competição…" className={field} value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Situação da inscrição" className={field} value={phase} onChange={e=>setPhase(e.target.value)}><option value="">Todas as situações</option><option>Pendente</option><option>Aprovada</option><option>Rejeitada</option></select></div>{list.length?entryRows(list):empty}</>
-    }
-    if(path==='/tabelas'&&tableComp){
-      const c=tableComp, rows=tableRows(c), groups=rows.filter(m=>m.phase===phases[0]), elimination=rows.filter(m=>m.phase!==phases[0])
-      return <><PageHead title="Tabela & chaves" sub="Planeje os confrontos, agende jogos e avance de fase." action={<Btn kind="lime" onClick={()=>previewSchedule(c)}>Prévia da tabela</Btn>}/><select aria-label="Selecionar competição" className={field} value={c.id} onChange={e=>{setSelected(e.target.value);setPreview(null)}}>{visibleComps.map(x=><option key={x.id} value={x.id}>{x.name} · {x.sport}</option>)}</select>{tabs(['Grupos','Mata-mata'],tableTab,setTableTab)}
-      {preview&&<Panel><TitleRow icon="calendar" title="Prévia de confrontos" action={<Btn kind="ghost" onClick={()=>setPreview(null)}>Cancelar prévia</Btn>}/><div className="grid gap-3 p-5">{preview.length?<>{preview.map(m=><p key={m.id}>{nameOf(m.home)} × {nameOf(m.away)} · {dateLabel(m.day)} às {m.time}</p>)}<Btn kind="lime" onClick={()=>rows.length?open('Confirmar regeneração'):generate(c)}>Gerar tabela</Btn></>:<p className="text-muted">São necessários pelo menos dois clubes aprovados.</p>}</div></Panel>}
-      {tableTab==='Grupos'?<>{standings(groups)}<Panel><TitleRow icon="calendar" title="Grupo A"/>{groups.length?groups.map(m=><RecordRow key={m.id} actions={m.status==='next'?<Btn onClick={()=>open('Agendar partida',m.id)}>Agendar</Btn>:<Btn onClick={()=>toMatch(m.id)}>Ver partida</Btn>}><strong>{nameOf(m.home)} × {nameOf(m.away)}</strong><p className="text-muted">{dateLabel(m.day)} · {m.time} · {m.court}</p></RecordRow>):<p className="p-5 text-muted">Gere a tabela para incluir jogos de grupo.</p>}</Panel></>:<div className="grid gap-3 md:grid-cols-3">{phases.slice(1).map(p=><Panel key={p}><TitleRow icon="bracket" title={p}/><div className="grid gap-2 p-3">{elimination.some(m=>m.phase===p)?elimination.filter(m=>m.phase===p).map(m=><div key={m.id} className="grid gap-1.5 border border-line bg-base p-3"><strong>{nameOf(m.home)} <span className="float-right text-acid">{m.score[0]}</span></strong><strong>{nameOf(m.away)} <span className="float-right text-acid">{m.score[1]}</span></strong><Btn onClick={()=>m.status==='next'?open('Agendar partida',m.id):toMatch(m.id)}>{m.status==='next'?'Agendar':'Ver partida'}</Btn></div>):<p className="text-muted">A definir</p>}</div></Panel>)}</div>}<Btn onClick={()=>advance(c)}>Avançar fase <Icon name="arrow" size={16}/></Btn></>
-    }
-    if(match)return <><PageHead title="Operação de partida" sub={`${match.phase} · ${match.court}`}/><Court key={match.id} m={match} update={updateMatch} club={club} name={compName(match.competition)} canEdit={!manager} back={()=>go('/partidas')}/></>
-    if(path==='/partidas')return <><PageHead title="CourtScore" sub="Mesa de operação unificada, agenda e súmulas digitais."/><div className="grid gap-3 sm:grid-cols-2"><SportFilter value={sport} onChange={setSport}/><select aria-label="Status das partidas" className={field} value={matchStatus} onChange={e=>setMatchStatus(e.target.value)}><option value="">Todos os estados</option><option value="live">Ao vivo</option><option value="next">Agendadas</option><option value="done">Encerradas</option></select></div>{scoped.length?<List>{scoped.map(m=><RecordRow key={m.id} left={<Icon name={sportIcon(m.sport)} className="text-acid"/>} actions={<><Tag tone={m.status==='live'?'lime':'neutral'} dot={m.status==='live'}>{m.status==='live'?'Ao vivo':m.status==='next'?'Agendada':'Encerrada'}</Tag><Btn onClick={()=>toMatch(m.id)}>{manager?'Acompanhar':m.status==='done'?'Ver súmula':'Abrir mesa'}</Btn></>}><strong>{nameOf(m.home)} × {nameOf(m.away)}</strong><p className="text-muted">{m.sport} · {compName(m.competition)} · {dateLabel(m.day)} às {m.time}</p></RecordRow>)}</List>:empty}</>
-    if(path==='/resultados'||bulletin||isPublic){
-      const rows=scoped.filter(m=>m.status==='done'&&(!bulletin||bulletin.id===m.competition)), chosen=bulletin||visibleComps.find(c=>c.id===selected)||visibleComps[0]
-      return <><PageHead title={bulletin?'Boletim oficial':isPublic?'Portal público':'Resultados'} sub={bulletin?`${bulletin.name} · ${bulletin.sport} · Boletim demonstrativo`:isPublic?'Resultados públicos de demonstração. Nenhum login é necessário para esta visualização.':'Placares encerrados, classificação e boletins por competição.'} action={<Btn kind="lime" disabled={!rows.length} onClick={()=>exportCsv(rows)}><Icon name="download"/>Exportar CSV</Btn>}/>
-        <div className="grid gap-3 sm:grid-cols-2"><SportFilter value={sport} onChange={setSport}/><select aria-label="Filtrar fase" className={field} value={phase} onChange={e=>setPhase(e.target.value)}><option value="">Todas as fases</option>{phases.map(p=><option key={p}>{p}</option>)}</select></div>{resultsRows(rows,!isPublic)}
-        {!isPublic&&chosen&&<>{!bulletin&&<div className="grid gap-2 sm:grid-cols-[1fr_auto]"><select aria-label="Competição do boletim" className={field} value={chosen.id} onChange={e=>setSelected(e.target.value)}>{visibleComps.map(c=><option value={c.id} key={c.id}>{c.name} · {c.sport}</option>)}</select><Btn onClick={()=>go(`/campeonatos/${chosen.id}/boletim`)}>Abrir boletim <Icon name="arrowUp" size={15}/></Btn></div>}{standings(tableRows(chosen).filter(m=>m.phase===phases[0]))}<Panel><TitleRow icon="bracket" title="Chaveamento"/><div className="grid gap-3 p-4 sm:grid-cols-3">{phases.slice(1).map(p=><div key={p} className="space-y-2 border border-line p-3"><strong>{p}</strong>{tableRows(chosen).some(m=>m.phase===p)?tableRows(chosen).filter(m=>m.phase===p).map(m=><p key={m.id}>{nameOf(m.home)} × {nameOf(m.away)} · {m.status==='next'?'Agendado':m.score.join(' : ')}</p>):<p className="text-muted">A definir</p>}</div>)}</div></Panel></>}</>
-    }
-    if(path==='/hospedagens'){
-      const list=stays.filter(s=>search(`${s.delegation} ${s.location}`))
-      return <><PageHead title="Hospedagem JIFS" sub="Distribuição de vagas por delegação ou equipe." action={<Btn kind="lime" onClick={()=>open('Nova hospedagem')}><Icon name="plus"/>Nova hospedagem</Btn>}/><input aria-label="Buscar hospedagem" placeholder="Buscar delegação, equipe ou local…" className={field} value={query} onChange={e=>setQuery(e.target.value)}/>{list.length?<List>{list.map(s=><RecordRow key={s.id} left={<Icon name="bed" className="text-acid"/>} actions={<><Tag>{s.beds} vagas</Tag><Btn onClick={()=>open('Editar hospedagem',s.id)}>Editar</Btn><Btn kind="danger" onClick={()=>open('Excluir hospedagem',s.id)}>Excluir</Btn></>}><strong>{s.delegation}</strong><p className="text-muted">{s.location} · {s.id}</p></RecordRow>)}</List>:empty}</>
-    }
-    if(path==='/administracao')return <><PageHead title="Administração" sub="Governança, financeiro e histórico das ações da sessão." action={adminTab!=='Auditoria'&&<Btn kind="lime" onClick={()=>open('Registro administrativo')}><Icon name="plus"/>Novo registro</Btn>}/>{tabs(Object.keys(admin),adminTab,setAdminTab)}<List>{admin[adminTab].map(([a,b],i)=><RecordRow key={i} left={<Icon name={adminTab==='Usuários'?'users':'file'} className="text-acid"/>} actions={<Tag>{b}</Tag>}><strong>{a}</strong></RecordRow>)}</List></>
-    return <Empty detail="Esta rota ou registro não existe nesta demonstração." action={<Btn onClick={()=>go('/')}>Voltar à visão geral</Btn>}/>
-  }
-  const sideLink=([label,key,ic]:string[])=>{
-    const current=key==='/'?path==='/':path.startsWith(key)||(key==='/resultados'&&route[0]==='campeonatos')
-    return <a key={key} href={`#${key}`} aria-current={current?'page':undefined} onClick={()=>setDrawer(false)} className={`relative flex min-h-11 items-center gap-3 rounded-[3px] px-3 font-medium ${current?'bg-[#222e16] text-acid before:absolute before:inset-y-1 before:left-0 before:w-0.5 before:bg-acid':'text-muted hover:bg-panel hover:text-ink'}`}><Icon name={ic} size={17}/><span className="flex-1">{label}</span>{key==='/partidas'&&live.length>0&&<i className="size-1.5 rounded-full bg-acid"/>}{key==='/portal'&&<Icon name="arrowUp" size={14}/>}</a>
-  }
-  if(session!=='ready'&&!isPublic||path==='/login')return <main className="grid min-h-dvh place-items-center p-5">
-    <Panel className="w-full max-w-md"><div className="relative isolate overflow-hidden border-b border-line p-6"><HeroArt/><div className="relative"><Brand/><h1 className="mt-5 font-display text-5xl font-bold uppercase">Entrar no Zenith</h1></div></div><form className="grid gap-4 p-6" onSubmit={e=>{e.preventDefault();setSession('ready');setScenario('normal');if(path==='/login')go('/');setToast('Sessão de demonstração iniciada.')}}>
-      {session==='expired'&&<p role="alert" className="border border-[#5c4629] bg-[#292015] p-3 text-alert"><strong>Sessão expirada.</strong> Entre novamente para continuar.</p>}
-      <p className="text-muted">Acesso simulado. Selecione um perfil para testar as permissões. Nenhuma credencial real é necessária.</p>
-      <Label name="Perfil da sessão"><select className={field} value={role} onChange={e=>setRole(e.target.value as Role)}>{roles.map(r=><option key={r}>{r}</option>)}</select></Label>
-      <Btn type="submit" kind="lime">Entrar na demonstração <Icon name="arrow"/></Btn><Btn type="button" onClick={()=>go('/portal')}>Ver portal público <Icon name="arrowUp"/></Btn>
-    </form></Panel>
-  </main>
-  return <div className="min-h-dvh">
-    <a href="#conteudo" onClick={e=>{e.preventDefault();document.getElementById('conteudo')?.focus()}} className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-acid focus:p-3 focus:text-base">Pular para o conteúdo</a>
-    {!isPublic&&<>{drawer&&<button aria-label="Fechar navegação" className="fixed inset-0 z-30 bg-black/70 lg:hidden" onClick={()=>setDrawer(false)}/>}
-    <aside id="zenith-nav" className={`fixed inset-y-0 left-0 z-40 w-[228px] flex-col border-r border-line bg-rail lg:flex ${drawer?'flex':'hidden'}`}>
-      <div className="flex h-[68px] shrink-0 items-center border-b border-line px-5"><a className="inline-flex min-h-11 items-center" href="#/" aria-label="Zenith Sports OS — início"><Brand/></a><Btn kind="ghost" className="-mr-3 ml-auto px-2 lg:hidden" onClick={()=>setDrawer(false)} aria-label="Fechar navegação"><Icon name="x"/></Btn></div>
-      <div className="flex min-h-0 grow flex-col overflow-y-auto px-3 pt-5">
-        <div className="mb-5 flex items-center gap-2.5 rounded-[4px] border border-line bg-panel px-2.5 py-2.5"><span className="grid size-8 shrink-0 place-items-center rounded-[3px] bg-[#27331a] text-acid"><Icon name="trophy" size={17}/></span><span className="min-w-0"><strong className="block truncate leading-tight">{manager?'Aurora FC':'Workspace Zenith'}</strong><span className="text-xs font-mono text-muted">ESPAÇO DEMO</span></span></div>
-        <nav aria-label="Navegação do painel" className="space-y-1"><p className="px-3 pb-1 font-mono text-xs tracking-[.13em] text-muted">OPERAÇÃO</p>{nav.filter(([,key])=>!manager||key!=='/tabelas').map(sideLink)}<div className="mt-4 space-y-1 border-t border-line pt-4"><p className="px-3 pb-1 font-mono text-xs tracking-[.13em] text-muted">ECOSSISTEMA</p>{secondary.filter(([,key])=>(key!=='/hospedagens'||hasJifs)&&(key!=='/administracao'||isAdmin)).map(sideLink)}</div></nav>
-        <div className="mt-auto pt-4"><details className="mb-3 border-t border-line"><summary className="flex min-h-11 list-none items-center gap-2 px-2 text-muted"><Icon name="settings" size={15}/>Apps externos <Icon name="down" size={14} className="ml-auto"/></summary><p className="px-2 pb-3 text-muted">App Offline, Smartwatch e Switcher de Câmeras são produtos separados deste painel.</p></details><div className="mb-4 flex items-center justify-between gap-2 rounded-[3px] border border-line bg-inset px-2.5 py-2"><span className="flex items-center gap-2 text-muted"><i className="size-1.5 rounded-full bg-acid"/>Modo demonstração</span><span className="font-mono text-xs text-acid">DEMO</span></div></div>
-      </div>
-    </aside></>}
-    <div className={isPublic?'':'lg:ml-[228px]'}>
-      <header className="relative z-20 flex min-h-[68px] items-center justify-between gap-2 border-b border-line bg-rail px-3 sm:px-6 xl:px-8">
-        {isPublic?<a href="#/" aria-label="Voltar ao painel" className="inline-flex min-h-11 items-center"><Brand/></a>:<div className="flex min-w-0 items-center gap-2 sm:gap-3"><Btn kind="ghost" className="px-2 lg:hidden" aria-label="Abrir navegação" aria-expanded={drawer} aria-controls="zenith-nav" onClick={()=>setDrawer(true)}><Icon name="menu"/></Btn><span className="hidden text-muted sm:inline">Workspace</span><Icon name="chevron" size={13} className="hidden text-muted sm:block"/><span className="truncate font-semibold">{title}</span></div>}
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
-          <div className="hidden items-center gap-2 font-mono text-xs uppercase tracking-wide text-muted xl:flex"><Icon name="calendar" size={15}/>{new Date().toLocaleDateString('pt-BR',{day:'2-digit',month:'short',year:'numeric'})}</div>
-          {isPublic?<Btn onClick={()=>go(session==='ready'?'/':'/login')}>Painel <Icon name="arrowUp" size={15}/></Btn>:<>
-          <div className="relative"><Btn kind="ghost" aria-label="Notificações" aria-expanded={notice} className="relative px-3" onClick={()=>{setNotice(!notice);setMenu(false)}}><Icon name="bell"/>{pending.length>0&&<i className="absolute top-2.5 right-2.5 size-1.5 rounded-full bg-acid"/>}</Btn>{notice&&<div className="absolute right-0 z-30 mt-2 w-60 rounded border border-line bg-panel p-3"><p className="mb-2 font-bold">Notificações</p><p className="mb-2 text-muted">{pending.length?`${pending.length} inscrição(ões) pendente(s).`:'Nenhuma pendência.'}</p><Btn onClick={()=>{setNotice(false);go('/inscricoes')}}>Ver inscrições</Btn></div>}</div>
-          <div className="relative border-l border-line pl-1.5 sm:pl-2"><button onClick={()=>{setMenu(!menu);setNotice(false)}} aria-label={`Sessão: ${role}`} aria-expanded={menu} className="flex min-h-11 items-center gap-2 rounded-[3px] px-1.5 hover:bg-panel"><span className="grid size-8 place-items-center rounded-[3px] border border-[#475b34] bg-[#26331d] font-mono font-semibold text-acid">{profiles[role][1]}</span><span className="hidden text-left sm:block"><strong className="block leading-tight">{profiles[role][0]}</strong><span className="leading-tight text-muted">{role}</span></span><Icon name="down" size={15} className="text-muted"/></button>
-          {menu&&<div className="absolute right-0 z-30 mt-2 grid w-64 gap-2 rounded border border-line bg-panel p-3"><Label name="Simular perfil"><select className={field} value={role} onChange={e=>{setRole(e.target.value as Role);setClubTab('Elenco');setPreview(null);setDraft(null);setScenario('normal');setMenu(false)}}>{roles.map(r=><option key={r}>{r}</option>)}</select></Label><Label name="Simular estado da tela"><select className={field} value={scenario} onChange={e=>{setScenario(e.target.value as Scenario);setMenu(false)}}><option value="normal">Dados disponíveis</option><option value="loading">Carregando</option><option value="empty">Vazio</option><option value="denied">Sem permissão</option><option value="error">Erro de operação</option></select></Label>{manager&&<Btn onClick={()=>go('/clubes/vertice')}>Testar rota de outro clube</Btn>}<Btn onClick={()=>{setSession('expired');setMenu(false)}}>Simular sessão expirada</Btn><Btn kind="ghost" onClick={()=>{setSession('out');setMenu(false);go('/login')}}>Sair da demonstração</Btn><Btn kind="ghost" onClick={()=>setMenu(false)}>Fechar</Btn></div>}</div>
-          </>}
-        </div>
-      </header>
-      <main tabIndex={-1} id="conteudo" className="mx-auto flex max-w-[1600px] flex-col gap-4 px-3 pt-6 pb-8 outline-none sm:gap-5 sm:px-6 xl:px-8">{workspace()}<footer className="mt-1 flex flex-wrap justify-between gap-2 border-t border-line pt-4 text-muted"><span>ZENITH SPORTS OS</span><span>Dados de demonstração · sem sincronização com API</span></footer></main>
-    </div>
-    {editor()}
-    {toast&&<div role="status" className="fixed right-4 bottom-4 z-50 flex max-w-[calc(100%-2rem)] items-center gap-2 rounded border border-[#526c35] bg-[#1b2617] px-4 py-3 text-ink"><Icon name="check" className="text-acid"/>{toast}<Btn kind="ghost" className="px-2" onClick={()=>setToast('')} aria-label="Dispensar mensagem"><Icon name="x" size={15}/></Btn></div>}
+function SportSwitch({ value, onChange, counts }: { value: SportFilter; onChange: (s: SportFilter) => void; counts?: Record<string, number> }) {
+  return <div role="group" aria-label="Modalidade ativa" className="flex gap-1 overflow-x-auto">
+    {(['Todas', ...sports] as SportFilter[]).map(s => {
+      const on = value === s
+      return <button key={s} aria-pressed={on} onClick={() => onChange(s)} className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-[2px] border px-2.5 font-display text-[15px] font-bold tracking-[.04em] uppercase ${on ? 'border-acid bg-acid text-base' : 'border-line2 text-muted hover:border-muted hover:text-ink'}`}>
+        {s !== 'Todas' && <Icon name={SPORTS[s].icon} size={15} />}{s}
+        {counts && counts[s] > 0 && <span className={`ml-0.5 flex items-center gap-1 font-mono text-[11px] ${on ? 'text-base' : 'text-acid'}`}><i className="size-1.5 rounded-full bg-current" />{counts[s]}</span>}
+      </button>
+    })}
   </div>
 }
 
-export default App
+function Standings({ sport, rows, name, title = 'Classificação', qualify = 2 }: { sport: Sport; rows: ReturnType<typeof rank>; name: (id: string) => string; title?: string; qualify?: number }) {
+  const cols = SPORTS[sport].table
+  return <Panel title={title} action={<span className="font-mono text-[11px] text-dim">{SPORTS[sport].pointsRule}</span>}>
+    {rows.length ? <Table label={title} min={420} head={['#', 'Equipe', ...cols.map(([c]): [string, string] => [c, 'text-right'])]}>
+      {rows.map((r, i) => <tr key={r.id} className={i < qualify ? 'bg-[#141d0c]' : ''}>
+        <td className={`w-10 font-mono text-muted ${i < qualify ? 'shadow-[inset_3px_0_0_#b8f33d]' : ''}`}>{i + 1}</td>
+        <td className="font-semibold">{name(r.id)}</td>
+        {cols.map(([c, f], k) => <td key={c} className={`text-right font-mono tabular-nums ${k === 0 ? 'font-semibold text-acid' : 'text-muted'}`}>{f(r)}</td>)}
+      </tr>)}
+    </Table> : <p className="p-4 text-muted">Sem equipes aprovadas.</p>}
+  </Panel>
+}
+
+function Bracket({ semis, final, name, open }: { semis: (Match | undefined)[]; final?: Match; name: (id: string) => string; open: (m: Match) => void }) {
+  const slot = (m: Match | undefined, a: string, b: string) => <button disabled={!m} onClick={() => m && open(m)} className="grid h-[76px] w-full border border-line2 bg-base text-left enabled:hover:border-acid">
+    {[0, 1].map(i => { const win = m?.status === 'done' && m.score[i] > m.score[1 - i]; return <span key={i} className={`flex items-center justify-between gap-2 px-3 ${i ? 'border-t border-line' : ''} ${win ? 'text-acid' : m ? '' : 'text-dim'}`}><span className="truncate">{m ? name(i ? m.away : m.home) : i ? b : a}</span><span className="font-mono tabular-nums">{m && m.status !== 'next' ? m.score[i] : '–'}</span></span> })}
+  </button>
+  const champ = final?.status === 'done' && final.score[0] !== final.score[1] ? name(final.score[0] > final.score[1] ? final.home : final.away) : ''
+  return <div className="overflow-x-auto p-4"><div className="grid min-w-[640px] grid-cols-[1fr_28px_1fr_28px_1fr] items-center">
+    <div className="grid gap-6"><p className="font-mono text-[11px] text-muted">SEMIFINAL</p>{slot(semis[0], '1º colocado', '4º colocado')}{slot(semis[1], '2º colocado', '3º colocado')}</div>
+    <div aria-hidden="true" className="relative mt-6 h-[100px] w-3.5 border-y border-r border-line2 after:absolute after:top-1/2 after:left-full after:h-px after:w-3.5 after:bg-line2" />
+    <div className="grid gap-2"><p className="font-mono text-[11px] text-muted">FINAL</p>{slot(final, 'Vencedor SF1', 'Vencedor SF2')}</div>
+    <div aria-hidden="true" className="mt-6 h-px bg-line2" />
+    <div className="grid gap-2"><p className="font-mono text-[11px] text-muted">CAMPEÃO</p><div className={`grid h-[76px] place-items-center border ${champ ? 'border-acid text-acid' : 'border-dashed border-line2 text-dim'} font-display text-xl font-bold uppercase`}>{champ || 'A definir'}</div></div>
+  </div></div>
+}
+
+export default function App() {
+  const [path, setPath] = useState(getPath)
+  const [role, setRole] = useState<Role>('Organizador')
+  const [session, setSession] = useState<'ready' | 'expired' | 'out'>('ready')
+  const [sport, setSportState] = useState<SportFilter>(readSport)
+  const [scenario, setScenario] = useState<Scenario>('normal')
+  const [menu, setMenu] = useState(false)
+  const [drawer, setDrawer] = useState(false)
+  const [competitions, setCompetitions] = useState(competitionsSeed)
+  const [clubs, setClubs] = useState(clubsSeed)
+  const [athletes, setAthletes] = useState(athletesSeed)
+  const [matches, setMatches] = useState(matchesSeed)
+  const [entries, setEntries] = useState(entriesSeed)
+  const [stays, setStays] = useState<Stay[]>(staysSeed)
+  const [admin, setAdmin] = useState(ADMIN_SEED)
+  const [adminTab, setAdminTab] = useState('Usuários')
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('')
+  const [clubTab, setClubTab] = useState('Atletas')
+  const [selected, setSelected] = useState('')
+  const [preview, setPreview] = useState<Match[] | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [formSport, setFormSport] = useState<Sport>('Futsal')
+  const [formError, setFormError] = useState('')
+  const [toast, setToast] = useState('')
+  const [reauthError, setReauthError] = useState('')
+
+  const setSport = (s: SportFilter) => { setSportState(s); setPreview(null); try { localStorage.setItem('zenith.sport', s) } catch { /* armazenamento indisponível */ } }
+  useEffect(() => {
+    const onHash = () => { setPath(getPath()); setQuery(''); setFilter(''); setClubTab('Atletas'); setPreview(null); setDraft(null); setDrawer(false); setMenu(false); window.scrollTo(0, 0) }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  useEffect(() => { if (!toast) return; const t = window.setTimeout(() => setToast(''), 4000); return () => window.clearTimeout(t) }, [toast])
+  useEffect(() => { if (scenario !== 'loading') return; const t = window.setTimeout(() => setScenario('normal'), 1200); return () => window.clearTimeout(t) }, [scenario])
+  useEffect(() => {
+    if (!drawer && !menu) return
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { setDrawer(false); setMenu(false) } }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [drawer, menu])
+
+  const isAdmin = role === 'Administrador', manager = role === 'Gestor de Clube'
+  const cfg = sport === 'Todas' ? null : SPORTS[sport]
+  const inSport = (s: Sport) => sport === 'Todas' || s === sport
+  const club = (id: string) => clubs.find(c => c.id === id)
+  const comp = (id: string) => competitions.find(c => c.id === id)
+  const nameOf = (id: string) => club(id)?.name || 'A definir'
+  const compName = (id: string) => comp(id)?.name || 'Competição'
+  const settingsOf = (m: Match): Settings => comp(m.competition)?.settings || SPORTS[m.sport].defaults
+
+  // Escopo do perfil (equivalente ao filtro aplicado pela API com base no JWT).
+  const roleComps = competitions.filter(c => isAdmin || (manager ? c.open || entries.some(e => e.club === MY_CLUB && e.competition === c.id) : c.own))
+  const roleIds = new Set(roleComps.map(c => c.id))
+  const roleMatches = matches.filter(m => roleIds.has(m.competition) && (!manager || m.home === MY_CLUB || m.away === MY_CLUB))
+  const roleEntries = entries.filter(e => roleIds.has(e.competition) && (!manager || e.club === MY_CLUB))
+  // Escopo da modalidade ativa.
+  const comps = roleComps.filter(c => inSport(c.sport))
+  const compIds = new Set(comps.map(c => c.id))
+  const games = roleMatches.filter(m => inSport(m.sport))
+  const subs = roleEntries.filter(e => compIds.has(e.competition))
+  const sportClubIds = new Set(entries.filter(e => e.status !== 'Rejeitada' && competitions.some(c => c.id === e.competition && inSport(c.sport))).map(e => e.club))
+  const visibleClubs = clubs.filter(c => (manager ? c.id === MY_CLUB : sport === 'Todas' || sportClubIds.has(c.id)))
+  const visibleAthletes = athletes.filter(a => (manager ? a.club === MY_CLUB : true) && inSport(a.sport))
+  const live = games.filter(m => m.status === 'live')
+  const upcoming = games.filter(m => m.status === 'next').sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time))
+  const pending = subs.filter(e => e.status === 'Pendente')
+  const jifsComps = roleComps.filter(c => c.jifs)
+  const hasJifs = !manager && comps.some(c => c.jifs)
+  const liveCounts = Object.fromEntries(sports.map(s => [s, roleMatches.filter(m => m.sport === s && m.status === 'live').length]))
+
+  const route = path.split('/').filter(Boolean)
+  const clubDetail = route[0] === 'clubes' && route[1] ? club(route[1]) : undefined
+  const compDetail = route[0] === 'competicoes' && route[1] ? comp(route[1]) : undefined
+  const bulletin = route[0] === 'campeonatos' && route[2] === 'boletim' ? comp(route[1]) : undefined
+  const match = route[0] === 'partidas' && route[1] ? matches.find(m => m.id === route[1]) : undefined
+  const isPublic = path === '/portal'
+  const entitySport = compDetail?.sport || bulletin?.sport || match?.sport
+  // Abrir um registro de outra modalidade reconfigura o painel para ela.
+  useEffect(() => { if (entitySport && sport !== 'Todas' && sport !== entitySport) setSport(entitySport) }, [entitySport]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const denied =
+    (!!clubDetail && manager && clubDetail.id !== MY_CLUB) ||
+    (!!compDetail && !roleIds.has(compDetail.id)) ||
+    (!!bulletin && !roleIds.has(bulletin.id)) ||
+    (!!match && !roleMatches.includes(match)) ||
+    (path === '/administracao' && !isAdmin) ||
+    (path === '/hospedagens' && manager) ||
+    (path === '/tabelas' && manager)
+
+  const updateMatch = useCallback((fn: (m: Match) => Match) => setMatches(list => list.map(m => (m.id === route[1] ? fn(m) : m))), [route[1]]) // eslint-disable-line react-hooks/exhaustive-deps
+  const report = (msg: string) => { setToast(msg); setAdmin(old => ({ ...old, Auditoria: [[msg, role, now()], ...old.Auditoria] })) }
+  const open = (kind: string, id?: string, context?: string) => {
+    setFormError('')
+    const s = comp(id || '')?.sport || athletes.find(a => a.id === id)?.sport || comp(context || '')?.sport
+    setFormSport(s || (sport === 'Todas' ? 'Futsal' : sport))
+    setDraft({ kind, id, context })
+  }
+  const search = (text: string) => text.toLocaleLowerCase('pt-BR').includes(query.trim().toLocaleLowerCase('pt-BR'))
+  const teamsOf = (cid: string) => entries.filter(e => e.competition === cid && e.status === 'Aprovada').map(e => e.club)
+  const gamesOf = (cid: string) => matches.filter(m => m.competition === cid)
+  const toMatch = (m: Match) => go(`/partidas/${m.id}`)
+
+  function exportCsv(rows: Match[], file: string) {
+    const head = ['ID', 'Competição', 'Modalidade', 'Fase', 'Data', 'Mandante', 'Visitante', 'Placar mandante', 'Placar visitante', 'Parciais']
+    const csv = [head, ...rows.map(m => [m.id, compName(m.competition), m.sport, m.phase, m.day, nameOf(m.home), nameOf(m.away), m.score[0], m.score[1], m.sets.join(' | ')])].map(r => r.map(v => `"${String(v).replaceAll('"', '""')}"`).join(';')).join('\r\n')
+    const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }))
+    const a = document.createElement('a')
+    a.href = url; a.download = file; a.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    report(`CSV exportado: ${file}`)
+  }
+  function decideEntry(e: Entry, status: EntryStatus) {
+    if (status === 'Aprovada' && !e.docs.every(Boolean)) { setToast(`Checklist incompleto: ${nameOf(e.club)} tem ${e.docs.filter(d => !d).length} pendência(s).`); return }
+    setEntries(all => all.map(x => (x.id === e.id ? { ...x, status } : x)))
+    report(`Inscrição ${e.id} ${status === 'Aprovada' ? 'aprovada' : 'recusada'} · ${nameOf(e.club)}`)
+  }
+  function previewSchedule(c: Competition) {
+    const ids = teamsOf(c.id), list: Match[] = []
+    ids.forEach((h, i) => ids.slice(i + 1).forEach(a => list.push(fixture(`${SPORTS[c.sport].code}-P${pad(list.length + 1)}`, c, phases[0], h, a, 'next', list.length + 1, '19:00'))))
+    setPreview(list)
+  }
+  function generate(c: Competition) {
+    if (!preview?.length) return
+    const kept = gamesOf(c.id).filter(m => m.status !== 'next').length
+    const fresh = preview.map((m, i) => ({ ...m, id: `${SPORTS[c.sport].code}-${uid('G').slice(-4)}${i}` }))
+    setMatches(all => [...all.filter(m => m.competition !== c.id || m.status !== 'next'), ...fresh])
+    setPreview(null); setDraft(null)
+    report(`Tabela gerada para ${c.name}: ${fresh.length} jogo(s); ${kept} preservado(s).`)
+  }
+  function advance(c: Competition) {
+    const current = gamesOf(c.id).filter(m => m.phase === c.phase)
+    if (c.phase === phases[2]) { setToast('A competição já está na final.'); return }
+    if (!current.length || current.some(m => m.status !== 'done')) { setToast(`Encerre todos os jogos da fase "${c.phase}" antes de avançar.`); return }
+    if (c.phase === phases[1] && current.some(m => m.score[0] === m.score[1])) { setToast('Há empate na semifinal. Retifique com o resultado do desempate.'); return }
+    const q = c.phase === phases[0] ? rank(current, c.sport, teamsOf(c.id)).map(r => r.id) : current.map(m => (m.score[0] > m.score[1] ? m.home : m.away))
+    const next = c.phase === phases[0] ? phases[1] : phases[2]
+    const pairs = next === phases[1] ? [[q[0], q[3]], [q[1], q[2]]] : [[q[0], q[1]]]
+    if (pairs.flat().some(x => !x)) { setToast('Não há classificados suficientes para a próxima fase.'); return }
+    setMatches(all => [...all, ...pairs.map(([h, a], i) => fixture(`${SPORTS[c.sport].code}-${next === phases[1] ? 'SF' : 'F'}${i + 1}${uid('').slice(-2)}`, c, next, h, a, 'next', 2 + i, '20:00'))])
+    setCompetitions(all => all.map(x => (x.id === c.id ? { ...x, phase: next } : x)))
+    report(`${c.name}: avanço para ${next}.`)
+  }
+
+  // ---------- Formulários ----------
+  function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (!draft) return
+    const data = new FormData(e.currentTarget)
+    const v = (k: string) => String(data.get(k) ?? '').trim()
+    const n = (k: string) => Number(data.get(k))
+    const fail = (msg: string) => setFormError(msg)
+    const k = draft.kind
+    if (data.has('name') && v('name').length < 2) return fail('Nome: informe pelo menos 2 caracteres.')
+    if (k.includes('competição')) {
+      const old = comp(draft.id || '')
+      if (competitions.some(c => c.name.toLowerCase() === v('name').toLowerCase() && c.id !== old?.id)) return fail('API 409 · Já existe uma competição com esse nome.')
+      if (old && old.sport !== formSport && gamesOf(old.id).length) return fail('API 422 · A modalidade não pode mudar com partidas já cadastradas.')
+      const settings: Settings = formSport === 'Vôlei'
+        ? { ...SPORTS['Vôlei'].defaults, bestOf: n('bestOf'), setPoints: n('setPoints'), tiePoints: n('tiePoints') }
+        : { ...SPORTS[formSport].defaults, periods: n('periods'), periodMin: n('periodMin') }
+      if (formSport === 'Vôlei' ? settings.setPoints < 15 || settings.setPoints > 30 || settings.tiePoints < 10 || settings.tiePoints > settings.setPoints : settings.periodMin < 5 || settings.periodMin > 60) return fail('Formato: valores fora do intervalo permitido para a modalidade.')
+      const next: Competition = { id: old?.id || uid('CMP').toLowerCase(), name: v('name'), sport: formSport, phase: old?.phase || phases[0], rules: v('rules'), open: data.has('open'), own: old?.own ?? true, jifs: data.has('jifs'), settings, season: v('season') || '2026' }
+      setCompetitions(all => (old ? all.map(c => (c.id === old.id ? next : c)) : [...all, next]))
+      report(`${next.name}: competição ${old ? 'atualizada' : 'criada'} (${formSport}).`)
+      if (sport !== 'Todas' && sport !== formSport) setSport(formSport)
+      go(`/competicoes/${next.id}`)
+    } else if (k.includes('clube')) {
+      if (!/^[A-Za-z]{2,4}$/.test(v('code'))) return fail('Sigla: use de 2 a 4 letras, sem acento.')
+      const old = club(draft.id || '')
+      const next: Club = { id: old?.id || uid('clb').toLowerCase(), name: v('name'), city: v('city'), code: v('code').toUpperCase(), color: old?.color || '#9AA39C' }
+      setClubs(all => (old ? all.map(c => (c.id === old.id ? next : c)) : [...all, next]))
+      report(`Clube ${next.name} salvo.`)
+      go(`/clubes/${next.id}`)
+    } else if (k.includes('atleta')) {
+      const old = athletes.find(a => a.id === draft.id)
+      const owner = manager ? MY_CLUB : v('club')
+      if (n('number') < 0 || n('number') > 99) return fail('Número: use um valor de 0 a 99.')
+      if (athletes.some(a => a.club === owner && a.sport === formSport && a.number === n('number') && a.id !== old?.id)) return fail(`Número ${n('number')} já está em uso no elenco de ${formSport} do clube.`)
+      const next: Athlete = { id: old?.id || uid('ATL'), name: v('name'), club: owner, sport: formSport, position: v('position'), number: n('number'), status: v('status') as Athlete['status'], minor: data.has('minor'), docs: old?.docs || [false, false, false] }
+      setAthletes(all => (old ? all.map(a => (a.id === old.id ? next : a)) : [...all, next]))
+      report(`Atleta ${next.name} salvo (${formSport} · ${next.position}).`)
+    } else if (k === 'Nova inscrição') {
+      const team = manager ? MY_CLUB : v('club'), cid = v('competition')
+      if (!cid) return fail('Selecione uma competição com inscrições abertas.')
+      if (entries.some(r => r.club === team && r.competition === cid && r.status !== 'Rejeitada')) return fail('API 409 · Este clube já tem inscrição ativa nesta competição.')
+      const max = SPORTS[comp(cid)!.sport].roster
+      if (n('athletes') < SPORTS[comp(cid)!.sport].onCourt || n('athletes') > max) return fail(`Atletas: ${comp(cid)!.sport} exige entre ${SPORTS[comp(cid)!.sport].onCourt} e ${max} inscritos.`)
+      setEntries(all => [...all, { id: uid('INS'), club: team, competition: cid, status: 'Pendente', athletes: n('athletes'), docs: DOCS.map((_, i) => data.has(`doc${i}`)) }])
+      report(`Inscrição de ${nameOf(team)} enviada para análise.`)
+    } else if (k.includes('hospedagem')) {
+      if (n('beds') < 1) return fail('Vagas: informe pelo menos 1.')
+      const next: Stay = { id: draft.id || uid('HOS'), delegation: v('name'), location: v('location'), beds: v('beds'), checkin: v('checkin') }
+      setStays(all => (draft.id ? all.map(s => (s.id === draft.id ? next : s)) : [...all, next]))
+      report(`Hospedagem de ${next.delegation} salva.`)
+    } else if (k === 'Agendar partida') {
+      setMatches(all => all.map(m => (m.id === draft.id ? { ...m, day: v('day'), time: v('time'), court: v('court') } : m)))
+      report(`Partida ${draft.id} reagendada.`)
+    } else if (k === 'Novo registro') {
+      setAdmin(old => ({ ...old, [adminTab]: [...old[adminTab], [v('a'), v('b'), v('c')]] }))
+      report(`Registro adicionado em ${adminTab}.`)
+    }
+    setDraft(null)
+  }
+
+  function editor() {
+    if (!draft) return null
+    const k = draft.kind, close = () => setDraft(null)
+    const c = comp(draft.id || ''), cl = club(draft.id || ''), ath = athletes.find(a => a.id === draft.id), st = stays.find(s => s.id === draft.id), m = matches.find(x => x.id === draft.id)
+    const fcfg = SPORTS[formSport]
+    const input = (label: string, key: string, value: string | number = '', type = 'text', extra: Record<string, unknown> = {}) => <Label name={label}><input name={key} type={type} defaultValue={value} required className={field} {...extra} /></Label>
+    const check = (label: string, key: string, checked = false) => <label className="flex min-h-10 items-center gap-2.5"><input name={key} type="checkbox" defaultChecked={checked} className="size-[18px] accent-[#b8f33d]" />{label}</label>
+    const actions = <div className="flex justify-end gap-2 border-t border-line pt-4"><Btn type="button" onClick={close}>Cancelar</Btn><Btn type="submit" kind="lime">Salvar</Btn></div>
+    const error = formError && <p role="alert" className="flex gap-2 border border-[#5a2c25] bg-[#1d1210] p-3 text-danger"><Icon name="alert" size={18} />{formError}</p>
+    const sportPicker = (locked = false) => <fieldset className="grid gap-1.5"><legend className="mb-1.5 font-mono text-[11px] tracking-[.08em] text-muted uppercase">Modalidade</legend>
+      <div className="grid grid-cols-5 gap-1">{sports.map(s => <label key={s} className={`grid min-h-16 place-items-center gap-1 border px-1 py-2 text-center text-[13px] font-semibold has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-acid ${formSport === s ? 'border-acid bg-[#141d0c] text-acid' : 'border-line2 text-muted hover:border-muted'} ${locked && formSport !== s ? 'opacity-40' : ''}`}><input type="radio" name="sport" value={s} checked={formSport === s} disabled={locked && formSport !== s} onChange={() => setFormSport(s)} className="sr-only" /><Icon name={SPORTS[s].icon} size={20} />{s}</label>)}</div>
+    </fieldset>
+
+    if (k === 'Confirmar regeneração') {
+      const target = comp(draft.context || '')!
+      const list = gamesOf(target.id), affected = list.filter(x => x.status === 'next').length
+      return <Modal title="Regenerar tabela" onClose={close}><div className="grid gap-4">
+        <div className="flex gap-3 border border-[#5b4718] bg-[#16130b] p-3 text-alert"><Icon name="alert" /><p>Esta ação substitui jogos já cadastrados em <strong>{target.name}</strong>.</p></div>
+        <dl className="grid grid-cols-3 border border-line text-center">{[['Substituídos', affected], ['Preservados', list.length - affected], ['Novos', preview?.length || 0]].map(([a, b]) => <div key={a} className="border-r border-line p-3 last:border-0"><dt className="font-mono text-[11px] text-muted uppercase">{a}</dt><dd className="font-display text-3xl font-bold tabular-nums">{pad(Number(b))}</dd></div>)}</dl>
+        <p className="text-muted">Partidas ao vivo e encerradas, súmulas e fotos não são alteradas.</p>
+        <div className="flex justify-end gap-2"><Btn onClick={close}>Cancelar</Btn><Btn kind="danger" onClick={() => generate(target)}>Confirmar regeneração</Btn></div>
+      </div></Modal>
+    }
+    if (k === 'Excluir hospedagem') return <Modal title="Excluir hospedagem" onClose={close}><div className="grid gap-4"><p>Remover a hospedagem de <strong>{st?.delegation}</strong> ({st?.beds} vagas)?</p><div className="flex justify-end gap-2"><Btn onClick={close}>Cancelar</Btn><Btn kind="danger" onClick={() => { setStays(all => all.filter(x => x.id !== draft.id)); close(); report(`Hospedagem ${draft.id} excluída.`) }}>Excluir</Btn></div></div></Modal>
+    if (k === 'Checklist da inscrição') {
+      const en = entries.find(x => x.id === draft.id)!
+      return <Modal title="Checklist da inscrição" onClose={close}><div className="grid gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-2"><span className="flex items-center gap-2"><Crest club={club(en.club)} /><strong>{nameOf(en.club)}</strong></span><Tag tone={statusTone(en.status)}>{en.status}</Tag></div>
+        <p className="text-muted">{compName(en.competition)} · {en.athletes} atletas · {en.id}</p>
+        <ul className="divide-y divide-line border border-line">{DOCS.map((d, i) => <li key={d}><label className="flex min-h-11 items-center gap-3 px-3"><input type="checkbox" checked={en.docs[i]} disabled={!manager || en.status !== 'Pendente'} onChange={() => setEntries(all => all.map(x => (x.id === en.id ? { ...x, docs: x.docs.map((y, j) => (j === i ? !y : y)) } : x)))} className="size-[18px] accent-[#b8f33d]" /><span className="flex-1">{d}</span><Tag tone={en.docs[i] ? 'lime' : 'warn'}>{en.docs[i] ? 'OK' : 'Pendente'}</Tag></label></li>)}</ul>
+        {!manager && en.status === 'Pendente' && <div className="flex justify-end gap-2"><Btn kind="danger" onClick={() => { decideEntry(en, 'Rejeitada'); close() }}>Recusar</Btn><Btn kind="lime" disabled={!en.docs.every(Boolean)} onClick={() => { decideEntry(en, 'Aprovada'); close() }}>Aprovar</Btn></div>}
+        {manager && <p className="text-[13px] text-dim">Marque os documentos já enviados. A aprovação é feita pelo organizador.</p>}
+      </div></Modal>
+    }
+    return <Modal title={k} onClose={close} wide={k.includes('competição')}>
+      <form className="grid gap-4" onSubmit={save} noValidate={false}>
+        {error}
+        {k.includes('competição') && <>
+          {sportPicker(!!c && gamesOf(c.id).length > 0)}
+          <div className="grid gap-3 sm:grid-cols-[1fr_120px]">{input('Nome da competição', 'name', c?.name, 'text', { placeholder: `Ex.: Copa de ${formSport} 2026` })}{input('Temporada', 'season', c?.season || '2026')}</div>
+          <fieldset key={formSport} className="grid gap-3 border border-line bg-inset p-3"><legend className="px-1 font-mono text-[11px] tracking-[.08em] text-acid uppercase">Formato · {formSport}</legend>
+            {formSport === 'Vôlei' ? <div className="grid grid-cols-3 gap-3">
+              <Label name="Partida"><select name="bestOf" defaultValue={c?.sport === 'Vôlei' ? c.settings.bestOf : 5} className={field}><option value={3}>Melhor de 3</option><option value={5}>Melhor de 5</option></select></Label>
+              {input('Pontos por set', 'setPoints', c?.sport === 'Vôlei' ? c.settings.setPoints : 25, 'number', { min: 15, max: 30 })}
+              {input('Tie-break', 'tiePoints', c?.sport === 'Vôlei' ? c.settings.tiePoints : 15, 'number', { min: 10, max: 25 })}
+            </div> : <div className="grid grid-cols-2 gap-3">
+              {input(`${fcfg.period}s`, 'periods', c?.sport === formSport ? c.settings.periods : fcfg.defaults.periods, 'number', { min: 1, max: 4 })}
+              {input(`Duração do ${fcfg.period.toLowerCase()} (min)`, 'periodMin', c?.sport === formSport ? c.settings.periodMin : fcfg.defaults.periodMin, 'number', { min: 5, max: 60 })}
+            </div>}
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-xs sm:grid-cols-4">{[['Em quadra', fcfg.onCourt], ['Elenco máx.', fcfg.roster], ['Pontuação', fcfg.pointsRule], ['Empate', fcfg.draws ? 'Permitido' : 'Não há']].map(([a, b]) => <div key={a}><dt className="text-dim uppercase">{a}</dt><dd className="text-ink">{b}</dd></div>)}</dl>
+          </fieldset>
+          <Label name="Regulamento" hint="Modelo carregado conforme a modalidade. Edite livremente."><textarea key={`rules-${formSport}`} name="rules" required defaultValue={c?.sport === formSport ? c.rules : fcfg.rules} className={`${field} py-2`} rows={3} /></Label>
+          <div className="flex flex-wrap gap-x-6">{check('Inscrições abertas', 'open', c?.open ?? true)}{check('Ativar módulo JIFS (saúde e hospedagem)', 'jifs', c?.jifs)}</div>
+        </>}
+        {k.includes('clube') && <>{input('Nome do clube', 'name', cl?.name)}<div className="grid grid-cols-[1fr_110px] gap-3">{input('Cidade · UF', 'city', cl?.city)}{input('Sigla', 'code', cl?.code, 'text', { maxLength: 4 })}</div></>}
+        {k.includes('atleta') && <>
+          {sportPicker()}
+          {input('Nome completo', 'name', ath?.name)}
+          <div className="grid gap-3 sm:grid-cols-[1fr_1fr_90px]">
+            {manager ? <Label name="Clube"><input className={field} value="Aurora EC" readOnly /></Label> : <Label name="Clube"><select name="club" defaultValue={ath?.club || draft.context || MY_CLUB} className={field}>{clubs.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Label>}
+            <Label name={`Posição · ${formSport}`}><select key={formSport} name="position" defaultValue={ath?.sport === formSport ? ath.position : fcfg.positions[0]} className={field}>{fcfg.positions.map(p => <option key={p}>{p}</option>)}</select></Label>
+            {input('Nº', 'number', ath?.number ?? '', 'number', { min: 0, max: 99 })}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2"><Label name="Situação"><select name="status" defaultValue={ath?.status || 'Pendente'} className={field}>{['Regular', 'Pendente', 'Suspenso'].map(s => <option key={s}>{s}</option>)}</select></Label><div className="self-end">{check('Menor de 18 anos', 'minor', ath?.minor)}</div></div>
+        </>}
+        {k === 'Nova inscrição' && <>
+          {manager ? <Label name="Clube"><input className={field} value="Aurora EC" readOnly /></Label> : <Label name="Clube"><select name="club" className={field}>{clubs.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Label>}
+          <Label name="Competição (inscrições abertas)"><select name="competition" defaultValue={draft.context} className={field}>{comps.filter(x => x.open).map(x => <option key={x.id} value={x.id}>{x.name} · {x.sport}</option>)}</select></Label>
+          {input('Atletas inscritos', 'athletes', '', 'number', { min: 1, max: 40 })}
+          <fieldset className="grid border border-line"><legend className="mb-1.5 font-mono text-[11px] tracking-[.08em] text-muted uppercase">Checklist de documentos</legend>{DOCS.map((d, i) => <div key={d} className="border-b border-line px-3 last:border-0">{check(d, `doc${i}`)}</div>)}</fieldset>
+        </>}
+        {k.includes('hospedagem') && <>{input('Delegação / equipe', 'name', st?.delegation)}{input('Local', 'location', st?.location)}<div className="grid grid-cols-2 gap-3">{input('Vagas', 'beds', st?.beds, 'number', { min: 1 })}{input('Check-in', 'checkin', st?.checkin || dates(), 'date')}</div></>}
+        {k === 'Agendar partida' && <><p className="text-muted">{m && `${nameOf(m.home)} × ${nameOf(m.away)} · ${m.sport}`}</p><div className="grid grid-cols-2 gap-3">{input('Data', 'day', m?.day, 'date')}{input('Hora', 'time', m?.time, 'time')}</div>{input('Local', 'court', m?.court)}</>}
+        {k === 'Novo registro' && ADMIN_HEAD[adminTab].map((h, i) => <div key={h}>{input(h, ['a', 'b', 'c'][i])}</div>)}
+        {actions}
+      </form>
+    </Modal>
+  }
+
+  // ---------- Telas ----------
+  function dashboard() {
+    const kpis: [string, string, string][] = cfg ? sportKpis(sport as Sport, games) : [['Competições', pad(comps.length), `${comps.filter(c => c.open).length} com inscrições abertas`], ['Ao vivo', pad(live.length), `${upcoming.length} jogos agendados`], [manager ? 'Atletas' : 'Clubes', pad(manager ? visibleAthletes.length : visibleClubs.length), manager ? 'elenco em 5 modalidades' : 'com inscrição ativa']]
+    kpis.push(['Inscrições pendentes', pad(pending.length), manager ? 'aguardando o organizador' : 'aguardando sua decisão'])
+    const featured = live[0]
+    const total = subs.length, approved = subs.filter(e => e.status === 'Aprovada').length
+    const shortcuts: [string, string, () => void][] = manager
+      ? [['plus', 'Nova inscrição', () => open('Nova inscrição')], ['plus', `Novo atleta${cfg ? ` de ${sport}` : ''}`, () => open('Novo atleta')], ['users', 'Meu elenco', () => go(`/clubes/${MY_CLUB}`)], ['file', 'Resultados', () => go('/resultados')]]
+      : [['plus', `Nova competição${cfg ? ` de ${sport}` : ''}`, () => open('Nova competição')], ['activity', 'Súmula digital', () => go('/partidas')], ['file', 'Emitir boletim', () => go('/resultados')], ['bracket', 'Gerar chaveamento', () => go('/tabelas')]]
+    return <>
+      <PageTitle title="Visão geral" context={cfg ? sport : 'Multiesporte'} sub={cfg ? `${formatOf(sport as Sport, cfg.defaults)} · ${cfg.onCourt} em quadra · ${cfg.pointsRule}` : 'Todas as modalidades. Escolha uma para configurar o painel para ela.'} action={<Btn kind="lime" onClick={shortcuts[0][2]}><Icon name="plus" size={16} />{shortcuts[0][1]}</Btn>} />
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[3px] border border-line bg-line lg:grid-cols-4">
+        {kpis.map(([label, value, detail], i) => <div key={label} className="bg-panel px-4 py-3.5"><p className="font-mono text-[11px] tracking-[.08em] text-muted uppercase">{label}</p><p className={`mt-1 font-display text-[40px] leading-none font-bold tabular-nums ${i === 0 && live.length && cfg ? 'text-acid' : ''}`}>{value}</p><p className="mt-1 text-[13px] text-dim">{detail}</p></div>)}
+      </div>
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+        <div className="grid content-start gap-4">
+          <Panel title={<span className="flex items-center gap-2">Partidas ao vivo {live.length > 0 && <Tag tone="lime" dot>{live.length} live</Tag>}</span>} action={<Btn kind="ghost" size="sm" onClick={() => go('/partidas')}>Todas <Icon name="chevron" size={14} /></Btn>}>
+            {featured ? (() => {
+              const s = settingsOf(featured), fc = SPORTS[featured.sport], volley = featured.sport === 'Vôlei'
+              const label = volley ? `${featured.period === s.bestOf ? 'Tie-break' : `${featured.period}º set`} // ${featured.points.join('–')}` : `${featured.period}º ${fc.period.toLowerCase()} // ${clock(fc.countdown ? Math.max(0, s.periodMin * 60 - featured.seconds) : featured.seconds)}`
+              return <div className="grid lg:grid-cols-[1fr_200px]">
+                <button onClick={() => toMatch(featured)} className="grid gap-4 p-4 text-left hover:bg-inset">
+                  <span className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs uppercase"><span className="flex items-center gap-1.5 text-muted"><Icon name={fc.icon} size={14} />{featured.sport} · {compName(featured.competition)}</span><span className="text-acid">{label}</span></span>
+                  <span className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+                    <span className="truncate text-right font-display text-xl font-bold uppercase sm:text-2xl">{nameOf(featured.home)}</span>
+                    <span className="flex items-center gap-2"><Digit big>{featured.score[0]}</Digit><span className="text-dim">–</span><Digit big>{featured.score[1]}</Digit></span>
+                    <span className="truncate font-display text-xl font-bold uppercase sm:text-2xl">{nameOf(featured.away)}</span>
+                  </span>
+                  {volley && <span className="text-center font-mono text-xs text-muted">Parciais: {featured.sets.join(' · ')} · atual {featured.points.join('-')}</span>}
+                </button>
+                <div className="grid content-between gap-3 border-t border-line p-4 lg:border-t-0 lg:border-l">
+                  <ol className="grid gap-1.5">{featured.log.slice(0, 3).map((l, i) => <li key={i} className="truncate font-mono text-xs text-muted"><span className="text-acid">{l.split(' — ')[0]}</span> {l.split(' — ')[1]}</li>)}</ol>
+                  <Btn kind="outline" onClick={() => toMatch(featured)}><Icon name="activity" size={16} />{manager ? 'Acompanhar' : 'CourtScore'}</Btn>
+                </div>
+              </div>
+            })() : <p className="p-4 text-muted">Nenhuma partida {cfg ? `de ${sport.toLowerCase()} ` : ''}ao vivo agora.</p>}
+            {live.length > 1 && <ul className="divide-y divide-line border-t border-line">{live.slice(1).map(m => <li key={m.id}><button onClick={() => toMatch(m)} className="grid w-full grid-cols-[24px_1fr_auto] items-center gap-3 px-4 py-2.5 text-left hover:bg-inset"><Icon name={SPORTS[m.sport].icon} size={16} className="text-acid" /><span className="truncate">{nameOf(m.home)} <span className="text-dim">×</span> {nameOf(m.away)}</span><span className="font-display text-xl font-bold tabular-nums">{m.score.join(' – ')}</span></button></li>)}</ul>}
+          </Panel>
+          <Panel title={`Próximos jogos${cfg ? ` · ${sport}` : ''}`} action={<span className="font-mono text-[11px] text-dim">{upcoming.length} agendados</span>}>
+            {upcoming.length ? <ol className="divide-y divide-line">{upcoming.slice(0, 5).map(m => <li key={m.id}><button onClick={() => toMatch(m)} className="grid w-full grid-cols-[64px_1fr_auto] items-center gap-3 px-4 py-2.5 text-left hover:bg-inset">
+              <span className="font-mono text-sm"><span className="block text-acid">{m.time}</span><span className="text-[11px] text-dim uppercase">{m.day === dates() ? 'hoje' : dateLabel(m.day)}</span></span>
+              <span className="min-w-0"><strong className="block truncate">{nameOf(m.home)} <span className="font-normal text-dim">×</span> {nameOf(m.away)}</strong><span className="block truncate text-[13px] text-muted">{m.court} · {compName(m.competition)}</span></span>
+              {!cfg ? <Tag>{m.sport}</Tag> : <Tag>{m.phase === phases[0] ? 'Grupos' : m.phase}</Tag>}
+            </button></li>)}</ol> : <p className="p-4 text-muted">Sem jogos agendados.</p>}
+          </Panel>
+        </div>
+        <div className="grid content-start gap-4">
+          <Panel title="Pendências de inscrição" action={<Btn kind="ghost" size="sm" onClick={() => go('/competicoes')}>Fila <Icon name="chevron" size={14} /></Btn>}>
+            <div className="grid gap-3 p-4">
+              <div><div className="mb-1.5 flex justify-between font-mono text-xs text-muted"><span>APROVADAS</span><span>{approved}/{total}</span></div><div className="h-1.5 bg-line"><div className="h-full bg-acid" style={{ width: `${total ? (approved / total) * 100 : 0}%` }} /></div></div>
+              {pending.length ? <ul className="grid gap-2 sm:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">{pending.slice(0, 4).map(e => { const miss = e.docs.filter(d => !d).length; return <li key={e.id}><button onClick={() => open('Checklist da inscrição', e.id)} className="flex w-full items-start gap-2.5 border border-line bg-inset p-3 text-left hover:border-muted"><Icon name={miss ? 'alert' : 'check'} size={16} className={`mt-0.5 ${miss ? 'text-alert' : 'text-acid'}`} /><span className="min-w-0"><strong className="block truncate">{nameOf(e.club)}</strong><span className="block truncate text-[13px] text-muted">{compName(e.competition)}</span><span className={`font-mono text-[11px] uppercase ${miss ? 'text-alert' : 'text-acid'}`}>{miss ? `${miss} documento(s) pendente(s)` : 'Pronta para aprovação'}</span></span></button></li> })}</ul> : <p className="text-muted">Nenhuma inscrição pendente.</p>}
+            </div>
+          </Panel>
+          <Panel title="Atalhos operacionais"><div className="grid gap-px bg-line">{shortcuts.map(([icon, label, fn]) => <button key={label} onClick={fn} className="flex min-h-11 items-center gap-3 bg-panel px-4 text-left hover:bg-inset hover:text-acid"><Icon name={icon} size={16} className="text-muted" /><span className="flex-1">{label}</span><Icon name="chevron" size={14} className="text-dim" /></button>)}</div></Panel>
+          {!cfg && <Panel title="Modalidades"><ul className="divide-y divide-line">{sports.map(s => { const g = roleMatches.filter(m => m.sport === s); return <li key={s}><button onClick={() => setSport(s)} className="grid w-full grid-cols-[22px_1fr_auto_auto] items-center gap-3 px-4 py-2.5 text-left hover:bg-inset"><Icon name={SPORTS[s].icon} size={18} className="text-acid" /><span><strong className="font-display text-[17px] uppercase">{s}</strong><span className="block font-mono text-[11px] text-dim">{formatOf(s, SPORTS[s].defaults)}</span></span><span className="font-mono text-xs text-muted">{roleComps.filter(c => c.sport === s).length} comp.</span>{g.some(m => m.status === 'live') ? <Tag tone="lime" dot>Live</Tag> : <Tag>{g.filter(m => m.status === 'next').length} jogos</Tag>}</button></li> })}</ul></Panel>}
+        </div>
+      </div>
+    </>
+  }
+
+  function competitionsPage() {
+    const list = comps.filter(c => search(c.name))
+    const queue = subs.filter(e => (!filter || e.status === filter) && search(`${nameOf(e.club)} ${compName(e.competition)}`)).sort((a, b) => Number(b.status === 'Pendente') - Number(a.status === 'Pendente'))
+    return <>
+      <PageTitle title="Competições & Inscrições" context={cfg ? sport : undefined} action={!manager ? <Btn kind="lime" onClick={() => open('Nova competição')}><Icon name="plus" size={16} />Criar competição{cfg ? ` de ${sport}` : ''}</Btn> : <Btn kind="lime" onClick={() => open('Nova inscrição')}><Icon name="plus" size={16} />Nova inscrição</Btn>} />
+      <div className="grid gap-2 sm:grid-cols-[1fr_220px]"><input aria-label="Buscar" placeholder="Buscar clube ou competição…" className={field} value={query} onChange={e => setQuery(e.target.value)} /><select aria-label="Situação" className={field} value={filter} onChange={e => setFilter(e.target.value)}><option value="">Todas as situações</option><option>Pendente</option><option>Aprovada</option><option>Rejeitada</option></select></div>
+      <Panel title={manager ? 'Minhas inscrições' : 'Fila de inscrições / aprovação'} action={<span className="font-mono text-[11px] text-alert">{pending.length} PENDENTES</span>}>
+        {queue.length ? <Table label="Fila de inscrições" head={['Clube', 'Competição', ...(cfg ? [] : ['Modalidade']), ['Atletas', 'text-right'], 'Documentos', 'Status', ['Ações', 'text-right']]}>
+          {queue.map(e => { const cc = comp(e.competition)!, ok = e.docs.filter(Boolean).length; return <tr key={e.id} className="hover:bg-inset">
+            <td><span className="flex items-center gap-2"><Crest club={club(e.club)} /><span className="font-semibold">{nameOf(e.club)}</span></span></td>
+            <td className="text-muted">{cc.name}</td>
+            {!cfg && <td><span className="flex items-center gap-1.5 text-muted"><Icon name={SPORTS[cc.sport].icon} size={14} />{cc.sport}</span></td>}
+            <td className="text-right font-mono tabular-nums">{e.athletes}<span className="text-dim">/{SPORTS[cc.sport].roster}</span></td>
+            <td><span className={`font-mono text-xs ${ok === 3 ? 'text-acid' : 'text-alert'}`}>{ok}/3</span> <span className="ml-1 inline-flex gap-0.5 align-middle">{e.docs.map((d, i) => <i key={i} className={`h-2 w-3 ${d ? 'bg-acid' : 'bg-line2'}`} />)}</span></td>
+            <td><Tag tone={statusTone(e.status)}>{e.status}</Tag></td>
+            <td><span className="flex justify-end gap-1.5">{!manager && e.status === 'Pendente' ? <><Btn size="sm" kind="outline" disabled={ok < 3} title={ok < 3 ? 'Checklist incompleto' : undefined} onClick={() => decideEntry(e, 'Aprovada')}>Aprovar</Btn><Btn size="sm" kind="danger" onClick={() => decideEntry(e, 'Rejeitada')}>Recusar</Btn></> : null}<Btn size="sm" kind="ghost" onClick={() => open('Checklist da inscrição', e.id)}>Checklist</Btn></span></td>
+          </tr> })}
+        </Table> : <div className="p-4"><Empty /></div>}
+      </Panel>
+      <Panel title="Competições" action={<span className="font-mono text-[11px] text-dim">{list.length} NO ESCOPO</span>}>
+        {list.length ? <ul className="divide-y divide-line">{list.map(c => { const g = gamesOf(c.id); return <li key={c.id}><button onClick={() => go(`/competicoes/${c.id}`)} className="grid w-full grid-cols-[32px_1fr_auto] items-center gap-3 px-4 py-3 text-left hover:bg-inset">
+          <span className="grid size-8 place-items-center border border-line2 text-acid"><Icon name={SPORTS[c.sport].icon} size={17} /></span>
+          <span className="min-w-0"><strong className="block truncate">{c.name}</strong><span className="flex flex-wrap gap-x-3 font-mono text-xs text-muted"><span>{c.phase}</span><span>{teamsOf(c.id).length} equipes</span><span>{g.filter(m => m.status === 'done').length}/{g.length} jogos</span><span>{formatOf(c.sport, c.settings)}</span></span></span>
+          <span className="flex items-center gap-2">{c.jifs && <Tag>JIFS</Tag>}<Tag tone={c.open ? 'lime' : 'neutral'}>{c.open ? 'Inscrições abertas' : 'Inscrições encerradas'}</Tag><Icon name="chevron" size={15} className="text-dim" /></span>
+        </button></li> })}</ul> : <div className="p-4"><Empty /></div>}
+      </Panel>
+    </>
+  }
+
+  function competitionDetail(c: Competition) {
+    const g = gamesOf(c.id).filter(m => !manager || m.home === MY_CLUB || m.away === MY_CLUB)
+    return <>
+      <PageTitle title={c.name} context={c.sport} sub={`${c.season} · ${c.phase} · ${formatOf(c.sport, c.settings)}`} action={manager ? (c.open && <Btn kind="lime" onClick={() => open('Nova inscrição', undefined, c.id)}>Inscrever Aurora EC</Btn>) : <><Btn onClick={() => { setCompetitions(all => all.map(x => (x.id === c.id ? { ...x, open: !x.open } : x))); report(`${c.name}: inscrições ${c.open ? 'encerradas' : 'abertas'}.`) }}>{c.open ? 'Encerrar inscrições' : 'Abrir inscrições'}</Btn><Btn onClick={() => open('Editar competição', c.id)}><Icon name="edit" size={16} />Editar</Btn><Btn kind="lime" onClick={() => { setSelected(c.id); go('/tabelas') }}>Tabela & chaves</Btn></>} />
+      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
+        <Panel title="Regulamento" action={<Btn size="sm" kind="ghost" onClick={() => go(`/campeonatos/${c.id}/boletim`)}>Boletim oficial <Icon name="arrowUp" size={14} /></Btn>}><p className="p-4 leading-relaxed whitespace-pre-wrap">{c.rules}</p></Panel>
+        <Panel title="Parâmetros da modalidade"><dl className="divide-y divide-line">{[['Modalidade', c.sport], ['Formato', formatOf(c.sport, c.settings)], ['Em quadra', SPORTS[c.sport].onCourt], ['Elenco máximo', SPORTS[c.sport].roster], ['Pontuação', SPORTS[c.sport].pointsRule], ['Módulo JIFS', c.jifs ? 'Ativo' : 'Inativo']].map(([a, b]) => <div key={a} className="flex justify-between gap-3 px-4 py-2"><dt className="font-mono text-xs text-muted uppercase">{a}</dt><dd className="text-right">{b}</dd></div>)}</dl></Panel>
+      </div>
+      <Standings sport={c.sport} rows={rank(g.filter(m => m.phase === phases[0]), c.sport, teamsOf(c.id))} name={nameOf} />
+      <Panel title="Jogos">{g.length ? <ul className="divide-y divide-line">{g.map(m => <li key={m.id}><button onClick={() => toMatch(m)} className="grid w-full grid-cols-[80px_1fr_auto] items-center gap-3 px-4 py-2.5 text-left hover:bg-inset"><span className="font-mono text-xs text-muted">{dateLabel(m.day)} {m.time}</span><span className="truncate">{nameOf(m.home)} <span className="text-dim">×</span> {nameOf(m.away)} <span className="text-[13px] text-dim">· {m.phase}</span></span>{m.status === 'next' ? <Tag>Agendado</Tag> : <span className={`font-display text-xl font-bold tabular-nums ${m.status === 'live' ? 'text-acid' : ''}`}>{m.score.join(' – ')}</span>}</button></li>)}</ul> : <p className="p-4 text-muted">Sem jogos cadastrados.</p>}</Panel>
+    </>
+  }
+
+  function clubsPage() {
+    const scoped = visibleAthletes.filter(a => (!clubDetail || a.club === clubDetail.id) && (!filter || a.position === filter) && search(`${a.name} ${nameOf(a.club)}`))
+    const showJifs = !!clubDetail && jifsComps.some(c => inSport(c.sport) && entries.some(e => e.club === clubDetail.id && e.competition === c.id && e.status !== 'Rejeitada'))
+    const tabsList = clubDetail ? ['Atletas', ...(showJifs ? ['JIFS · Saúde'] : [])] : ['Atletas', ...(manager ? [] : ['Clubes'])]
+    const clubsList = visibleClubs.filter(c => search(`${c.name} ${c.city}`))
+    return <>
+      <PageTitle title={clubDetail ? clubDetail.name : 'Clubes & Atletas'} context={cfg ? sport : undefined} sub={clubDetail ? `${clubDetail.city} · ${athletes.filter(a => a.club === clubDetail.id).length} atletas em ${new Set(athletes.filter(a => a.club === clubDetail.id).map(a => a.sport)).size} modalidades` : undefined}
+        action={<>{clubDetail && <Btn onClick={() => open('Editar clube', clubDetail.id)}><Icon name="edit" size={16} />Editar clube</Btn>}{!clubDetail && !manager && <Btn onClick={() => open('Novo clube')}>Novo clube</Btn>}<Btn kind="lime" onClick={() => open('Novo atleta', undefined, clubDetail?.id)}><Icon name="plus" size={16} />Novo atleta{cfg ? ` · ${sport}` : ''}</Btn></>} />
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="tablist" aria-label="Seções" className="flex border border-line2">{tabsList.map(t => <button role="tab" aria-selected={clubTab === t} key={t} onClick={() => { setClubTab(t); setQuery(''); setFilter('') }} className={`min-h-10 px-3.5 font-semibold ${clubTab === t ? 'bg-panel text-acid shadow-[inset_0_-2px_0_#b8f33d]' : 'text-muted hover:text-ink'}`}>{t}</button>)}</div>
+        <input aria-label="Buscar" placeholder={clubTab === 'Clubes' ? 'Buscar clube ou cidade…' : 'Buscar atleta…'} className={`${field} min-w-[200px] flex-1`} value={query} onChange={e => setQuery(e.target.value)} />
+        {clubTab !== 'Clubes' && cfg && <select aria-label="Posição" className={`${field} w-auto`} value={filter} onChange={e => setFilter(e.target.value)}><option value="">Todas as posições</option>{cfg.positions.map(p => <option key={p}>{p}</option>)}</select>}
+      </div>
+      {clubTab === 'Clubes' ? (clubsList.length ? <Panel><Table label="Clubes" head={['Clube', 'Cidade', ['Atletas', 'text-right'], 'Modalidades', ['', 'text-right']]}>{clubsList.map(c => { const own = athletes.filter(a => a.club === c.id && inSport(a.sport)); return <tr key={c.id} className="hover:bg-inset"><td><span className="flex items-center gap-2"><Crest club={c} /><strong>{c.name}</strong></span></td><td className="text-muted">{c.city}</td><td className="text-right font-mono">{own.length}</td><td><span className="flex gap-1.5 text-muted">{[...new Set(own.map(a => a.sport))].map(s => <Icon key={s} name={SPORTS[s].icon} size={15} />)}</span></td><td className="text-right"><Btn size="sm" onClick={() => go(`/clubes/${c.id}`)}>Abrir</Btn></td></tr> })}</Table></Panel> : <Empty />)
+        : !scoped.length ? <Empty /> : clubTab === 'JIFS · Saúde' ? <Panel title="Documentação JIFS" action={<Tag tone="lime">Módulo ativo</Tag>}>
+          <Table label="Documentação JIFS" head={['Atleta', 'Modalidade', 'Menor', ...JIFS_DOCS]}>{scoped.map(a => <tr key={a.id}><td className="font-semibold">{a.name}</td><td className="text-muted">{a.sport}</td><td className="font-mono text-xs">{a.minor ? 'SIM' : 'NÃO'}</td>{JIFS_DOCS.map((d, i) => <td key={d}>{i === 2 && !a.minor ? <span className="font-mono text-xs text-dim">N/A</span> : <label className="inline-flex min-h-8 items-center gap-2"><input type="checkbox" aria-label={`${d} de ${a.name}`} checked={a.docs[i]} onChange={() => setAthletes(all => all.map(x => (x.id === a.id ? { ...x, docs: x.docs.map((y, j) => (j === i ? !y : y)) } : x)))} className="size-[18px] accent-[#b8f33d]" /><span className={`font-mono text-xs ${a.docs[i] ? 'text-acid' : 'text-alert'}`}>{a.docs[i] ? 'OK' : 'PENDENTE'}</span></label>}</td>)}</tr>)}</Table>
+        </Panel> : <Panel><Table label="Atletas" head={[['Nº', 'w-14'], 'Atleta', 'Posição', ...(cfg ? [] : ['Modalidade']), ...(clubDetail ? [] : ['Clube']), 'Situação', ['', 'text-right']]}>{scoped.sort((a, b) => a.number - b.number).map(a => <tr key={a.id} className="hover:bg-inset">
+          <td className="font-display text-xl font-bold text-acid tabular-nums">{a.number}</td>
+          <td><strong>{a.name}</strong>{a.minor && <span className="ml-2 font-mono text-[11px] text-alert">SUB-18</span>}<span className="block font-mono text-[11px] text-dim">{a.id}</span></td>
+          <td className="text-muted">{a.position}</td>
+          {!cfg && <td><span className="flex items-center gap-1.5 text-muted"><Icon name={SPORTS[a.sport].icon} size={14} />{a.sport}</span></td>}
+          {!clubDetail && <td><button className="hover:text-acid" onClick={() => go(`/clubes/${a.club}`)}>{nameOf(a.club)}</button></td>}
+          <td><Tag tone={a.status === 'Regular' ? 'lime' : a.status === 'Pendente' ? 'warn' : 'danger'}>{a.status}</Tag></td>
+          <td className="text-right"><Btn size="sm" kind="ghost" onClick={() => open('Editar atleta', a.id)}>Editar</Btn></td>
+        </tr>)}</Table></Panel>}
+    </>
+  }
+
+  function tablesPage() {
+    if (!comps.length) return <Empty detail={`Nenhuma competição${cfg ? ` de ${sport}` : ''} no seu escopo.`} />
+    const c = comps.find(x => x.id === selected) || comps[0]
+    const g = gamesOf(c.id), groups = g.filter(m => m.phase === phases[0]), semis = g.filter(m => m.phase === phases[1]), final = g.find(m => m.phase === phases[2])
+    return <>
+      <PageTitle title="Tabela & Chaveamento" context={c.sport} sub={`${c.name} · ${c.phase}`} action={<><Btn onClick={() => exportCsv(g, `${c.id}-tabela.csv`)}><Icon name="download" size={16} />Exportar CSV</Btn><Btn onClick={() => advance(c)}>Avançar fase <Icon name="arrow" size={16} /></Btn><Btn kind="lime" onClick={() => previewSchedule(c)}>Prévia da tabela</Btn></>} />
+      <select aria-label="Competição" className={`${field} max-w-md`} value={c.id} onChange={e => { setSelected(e.target.value); setPreview(null) }}>{comps.map(x => <option key={x.id} value={x.id}>{x.name}{cfg ? '' : ` · ${x.sport}`}</option>)}</select>
+      {preview && <div className="border border-[#5b4718] bg-[#16130b]">
+        <div className="flex flex-wrap items-center gap-3 border-b border-[#5b4718] px-4 py-3"><Icon name="alert" className="text-alert" /><p className="flex-1 text-alert"><strong>Prévia:</strong> {preview.length} confrontos em turno único. {g.length ? 'Regenerar substituirá os jogos agendados já cadastrados.' : 'Nada foi salvo ainda.'}</p><Btn kind="ghost" size="sm" onClick={() => setPreview(null)}>Descartar</Btn><Btn kind="lime" size="sm" disabled={!preview.length} onClick={() => (g.length ? open('Confirmar regeneração', undefined, c.id) : generate(c))}>{g.length ? 'Confirmar regeneração' : 'Gerar tabela'}</Btn></div>
+        {preview.length ? <ol className="grid gap-px bg-[#2a2310] sm:grid-cols-2 lg:grid-cols-3">{preview.map((m, i) => <li key={m.id} className="flex gap-3 bg-[#16130b] px-4 py-2"><span className="font-mono text-xs text-dim">R{pad(i + 1)}</span><span className="flex-1 truncate">{nameOf(m.home)} × {nameOf(m.away)}</span><span className="font-mono text-xs text-muted">{dateLabel(m.day)}</span></li>)}</ol> : <p className="p-4 text-muted">São necessárias ao menos 2 equipes aprovadas.</p>}
+      </div>}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <Standings sport={c.sport} rows={rank(groups, c.sport, teamsOf(c.id))} name={nameOf} title="Fase de grupos · Grupo A" qualify={4} />
+        <Panel title="Jogos do grupo" action={<span className="font-mono text-[11px] text-dim">{groups.filter(m => m.status === 'done').length}/{groups.length} encerrados</span>}>
+          {groups.length ? <ul className="divide-y divide-line">{groups.map(m => <li key={m.id} className="grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-2"><span className="min-w-0"><span className="block truncate">{nameOf(m.home)} <span className="text-dim">×</span> {nameOf(m.away)}</span><span className="font-mono text-xs text-muted">{dateLabel(m.day)} · {m.time} · {m.court}</span></span>{m.status === 'next' ? <Btn size="sm" onClick={() => open('Agendar partida', m.id)}><Icon name="calendar" size={14} />Agendar</Btn> : <button onClick={() => toMatch(m)} className={`font-display text-xl font-bold tabular-nums hover:text-acid ${m.status === 'live' ? 'text-acid' : ''}`}>{m.score.join(' – ')}</button>}</li>)}</ul> : <p className="p-4 text-muted">Gere a tabela para criar os jogos.</p>}
+        </Panel>
+      </div>
+      <Panel title="Chaveamento · mata-mata" action={<span className="font-mono text-[11px] text-dim">{c.sport === 'Vôlei' ? 'Placar em sets' : `Placar em ${SPORTS[c.sport].unit.toLowerCase()}`}</span>}><Bracket semis={[semis[0], semis[1]]} final={final} name={nameOf} open={toMatch} /></Panel>
+    </>
+  }
+
+  function matchesPage() {
+    const list = games.filter(m => !filter || m.status === filter).sort((a, b) => ['live', 'next', 'done'].indexOf(a.status) - ['live', 'next', 'done'].indexOf(b.status) || (a.day + a.time).localeCompare(b.day + b.time))
+    return <>
+      <PageTitle title="Operar partida" context={cfg ? sport : undefined} sub={cfg ? `CourtScore configurado para ${sport.toLowerCase()}: ${formatOf(sport as Sport, cfg.defaults)} · ${cfg.scoring.length > 1 ? 'pontuação +1/+2/+3' : sport === 'Vôlei' ? 'pontos por set' : 'gols'}${cfg.foulLimit ? ` · limite de ${cfg.foulLimit} faltas por período` : ''}` : 'Selecione uma partida; o CourtScore se adapta à modalidade dela.'} />
+      <div role="group" aria-label="Status" className="flex flex-wrap gap-1">{[['', 'Todas'], ['live', 'Ao vivo'], ['next', 'Agendadas'], ['done', 'Encerradas']].map(([v, l]) => <Btn key={v} size="sm" kind={filter === v ? 'outline' : 'ghost'} aria-pressed={filter === v} onClick={() => setFilter(v)}>{l} <span className="font-mono text-xs text-dim">{v ? games.filter(m => m.status === v).length : games.length}</span></Btn>)}</div>
+      {list.length ? <Panel><Table label="Partidas" head={['Status', 'Partida', ...(cfg ? [] : ['Modalidade']), 'Competição', 'Data', ['Placar', 'text-right'], ['', 'text-right']]}>{list.map(m => <tr key={m.id} className="hover:bg-inset">
+        <td><Tag tone={m.status === 'live' ? 'lime' : m.status === 'next' ? 'neutral' : 'neutral'} dot={m.status === 'live'}>{m.status === 'live' ? 'Ao vivo' : m.status === 'next' ? 'Agendada' : 'Encerrada'}</Tag></td>
+        <td><strong>{nameOf(m.home)}</strong> <span className="text-dim">×</span> <strong>{nameOf(m.away)}</strong><span className="block font-mono text-[11px] text-dim">{m.id} · {m.court}</span></td>
+        {!cfg && <td><span className="flex items-center gap-1.5 text-muted"><Icon name={SPORTS[m.sport].icon} size={14} />{m.sport}</span></td>}
+        <td className="text-muted">{compName(m.competition)}<span className="block text-[13px] text-dim">{m.phase}</span></td>
+        <td className="font-mono text-xs whitespace-nowrap text-muted">{dateLabel(m.day)} · {m.time}</td>
+        <td className={`text-right font-display text-xl font-bold tabular-nums ${m.status === 'live' ? 'text-acid' : ''}`}>{m.status === 'next' ? <span className="text-dim">– : –</span> : m.score.join(' : ')}</td>
+        <td className="text-right"><Btn size="sm" kind={m.status === 'live' && !manager ? 'lime' : 'normal'} onClick={() => toMatch(m)}>{manager ? 'Ver' : m.status === 'done' ? 'Súmula' : 'Operar'}</Btn></td>
+      </tr>)}</Table></Panel> : <Empty />}
+    </>
+  }
+
+  function resultsPage(publicView = false) {
+    const pool = publicView ? matches.filter(m => inSport(m.sport) && competitions.find(c => c.id === m.competition)?.own) : games
+    const done = pool.filter(m => m.status === 'done' && (!filter || m.phase === filter) && (!bulletin || m.competition === bulletin.id))
+    const scopeComps = publicView ? competitions.filter(c => c.own && inSport(c.sport)) : comps
+    const chosen = bulletin || scopeComps.find(c => c.id === selected) || scopeComps[0]
+    const resultsTable = done.length ? <Table label="Resultados" head={['Data', 'Partida', ...(cfg || bulletin ? [] : ['Modalidade']), 'Fase', ['Placar', 'text-right'], ...(cfg?.draws === false || bulletin?.sport === 'Vôlei' ? ['Parciais'] : []), ...(publicView ? [] : [['', 'text-right'] as [string, string]])]}>{done.map(m => <tr key={m.id}>
+      <td className="font-mono text-xs text-muted">{dateLabel(m.day)}</td>
+      <td><span className={m.score[0] > m.score[1] ? 'font-semibold' : 'text-muted'}>{nameOf(m.home)}</span> <span className="text-dim">×</span> <span className={m.score[1] > m.score[0] ? 'font-semibold' : 'text-muted'}>{nameOf(m.away)}</span></td>
+      {!(cfg || bulletin) && <td className="text-muted">{m.sport}</td>}
+      <td className="text-muted">{m.phase}</td>
+      <td className="text-right font-display text-xl font-bold text-acid tabular-nums">{m.score.join(' : ')}</td>
+      {(cfg?.draws === false || bulletin?.sport === 'Vôlei') && <td className="font-mono text-xs text-muted">{m.sets.length ? m.sets.join(' · ') : '—'}</td>}
+      {!publicView && <td className="text-right"><Btn size="sm" kind="ghost" onClick={() => toMatch(m)}>Súmula</Btn></td>}
+    </tr>)}</Table> : <div className="p-4"><Empty /></div>
+    if (bulletin) return <>
+      <PageTitle title="Boletim oficial" context={bulletin.sport} sub={<span className="font-mono text-xs">/campeonatos/{bulletin.id}/boletim</span>} action={<><Btn onClick={() => window.print()}><Icon name="printer" size={16} />Imprimir</Btn><Btn kind="lime" disabled={!done.length} onClick={() => exportCsv(done, `boletim-${bulletin.id}.csv`)}><Icon name="download" size={16} />Exportar CSV</Btn></>} />
+      <article className="print-full grid gap-4 rounded-[3px] border border-line2 bg-panel p-4 sm:p-6">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4"><Brand /><div className="text-right font-mono text-xs text-muted"><p className="text-ink">BOLETIM Nº {pad(done.length)}/{bulletin.season}</p><p>Emitido {new Date().toLocaleDateString('pt-BR')} {now()}</p><p>{PEOPLE[role][0]} · {role}</p></div></header>
+        <div><h2 className="font-display text-3xl font-bold uppercase">{bulletin.name}</h2><p className="text-muted">{bulletin.sport} · {formatOf(bulletin.sport, bulletin.settings)} · Fase atual: {bulletin.phase}</p></div>
+        <section className="border border-line"><h3 className="border-b border-line px-4 py-2 font-display font-bold uppercase">Resultados oficiais</h3>{resultsTable}</section>
+        <Standings sport={bulletin.sport} rows={rank(gamesOf(bulletin.id).filter(m => m.phase === phases[0]), bulletin.sport, teamsOf(bulletin.id))} name={nameOf} />
+        <footer className="font-mono text-[11px] text-dim">Documento gerado a partir dos dados oficiais da API. Retificações posteriores geram nova versão do boletim.</footer>
+      </article>
+    </>
+    return <>
+      <PageTitle title={publicView ? 'Resultados' : 'Resultados & Boletim'} context={cfg ? sport : undefined} action={<Btn kind="lime" disabled={!done.length} onClick={() => exportCsv(done, `resultados-${cfg ? sport.toLowerCase() : 'todas'}.csv`)}><Icon name="download" size={16} />Exportar CSV</Btn>} />
+      <div className="grid gap-2 sm:grid-cols-[1fr_1fr]"><select aria-label="Fase" className={field} value={filter} onChange={e => setFilter(e.target.value)}><option value="">Todas as fases</option>{phases.map(p => <option key={p}>{p}</option>)}</select>
+        {chosen && <div className="flex gap-2"><select aria-label="Competição" className={field} value={chosen.id} onChange={e => setSelected(e.target.value)}>{scopeComps.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>{!publicView && <Btn onClick={() => go(`/campeonatos/${chosen.id}/boletim`)}>Boletim</Btn>}</div>}</div>
+      <Panel title="Resultados" action={<span className="font-mono text-[11px] text-dim">{done.length} JOGOS</span>}>{resultsTable}</Panel>
+      {chosen && <div className="grid gap-4 xl:grid-cols-2">
+        <Standings sport={chosen.sport} rows={rank(gamesOf(chosen.id).filter(m => m.phase === phases[0]), chosen.sport, teamsOf(chosen.id))} name={nameOf} title={`Classificação · ${chosen.name}`} />
+        <Panel title="Chaveamento"><Bracket semis={[0, 1].map(i => gamesOf(chosen.id).filter(m => m.phase === phases[1])[i])} final={gamesOf(chosen.id).find(m => m.phase === phases[2])} name={nameOf} open={m => !publicView && toMatch(m)} /></Panel>
+      </div>}
+    </>
+  }
+
+  function staysPage() {
+    if (!hasJifs) return <><PageTitle title="Hospedagem JIFS" context={cfg ? sport : undefined} /><Empty title="Módulo recolhido" detail={`Hospedagem é um módulo opcional de eventos JIFS. Nenhuma competição${cfg ? ` de ${sport}` : ''} no seu escopo tem o módulo ativo.`} action={jifsComps.length ? <Btn onClick={() => setSport(jifsComps[0].sport)}>Ir para {jifsComps[0].sport}</Btn> : undefined} /></>
+    const list = stays.filter(s => search(`${s.delegation} ${s.location}`))
+    const beds = stays.reduce((a, s) => a + Number(s.beds), 0)
+    return <>
+      <PageTitle title="Hospedagem JIFS" context={jifsComps.filter(c => inSport(c.sport)).map(c => c.sport).join(' · ')} sub={`${stays.length} delegações · ${beds} vagas alocadas`} action={<Btn kind="lime" onClick={() => open('Nova hospedagem')}><Icon name="plus" size={16} />Nova hospedagem</Btn>} />
+      <input aria-label="Buscar" placeholder="Buscar delegação, equipe ou local…" className={field} value={query} onChange={e => setQuery(e.target.value)} />
+      {list.length ? <Panel><Table label="Hospedagens" head={['Delegação', 'Local', ['Vagas', 'text-right'], 'Check-in', ['', 'text-right']]}>{list.map(s => <tr key={s.id} className="hover:bg-inset"><td><strong>{s.delegation}</strong><span className="block font-mono text-[11px] text-dim">{s.id}</span></td><td className="text-muted">{s.location}</td><td className="text-right font-mono">{s.beds}</td><td className="font-mono text-xs text-muted">{dateLabel(s.checkin)}</td><td><span className="flex justify-end gap-1.5"><Btn size="sm" onClick={() => open('Editar hospedagem', s.id)}>Editar</Btn><Btn size="sm" kind="danger" onClick={() => open('Excluir hospedagem', s.id)}>Excluir</Btn></span></td></tr>)}</Table></Panel> : <Empty />}
+    </>
+  }
+
+  function adminPage() {
+    return <>
+      <PageTitle title="Financeiro & Administração" sub="Fora da operação diária. Alterações ficam registradas na auditoria." action={adminTab !== 'Auditoria' && <Btn kind="lime" onClick={() => open('Novo registro')}><Icon name="plus" size={16} />Novo registro</Btn>} />
+      <div role="tablist" aria-label="Seções" className="flex flex-wrap border-b border-line">{Object.keys(admin).map(t => <button role="tab" aria-selected={adminTab === t} key={t} onClick={() => setAdminTab(t)} className={`min-h-10 px-3.5 font-semibold ${adminTab === t ? 'text-acid shadow-[inset_0_-2px_0_#b8f33d]' : 'text-muted hover:text-ink'}`}>{t}</button>)}</div>
+      <Panel><Table label={adminTab} head={ADMIN_HEAD[adminTab]}>{admin[adminTab].map((r, i) => <tr key={i}>{r.map((cell, j) => <td key={j} className={j === 0 ? 'font-semibold' : 'text-muted'}>{['Vencida', 'Inadimplente', 'Em aberto'].includes(cell) ? <Tag tone="warn">{cell}</Tag> : ['Paga', 'Ativa'].includes(cell) ? <Tag tone="lime">{cell}</Tag> : cell}</td>)}</tr>)}</Table></Panel>
+    </>
+  }
+
+  function workspace(): ReactNode {
+    if (denied || scenario === 'denied') return <Empty type="denied" detail={manager ? 'Gestores de clube acessam apenas o próprio clube (Aurora EC), seu elenco, inscrições e jogos. A rota solicitada pertence a outro escopo.' : undefined} action={<Btn onClick={() => { setScenario('normal'); go('/') }}>Voltar à visão geral</Btn>} />
+    if (scenario === 'error') return <Empty type="error" action={<Btn kind="lime" onClick={() => setScenario('loading')}>Tentar novamente</Btn>} />
+    if (scenario === 'loading') return <Skeleton />
+    if (scenario === 'empty') return <Empty detail="A API retornou uma lista vazia para este módulo." action={<Btn onClick={() => setScenario('normal')}>Restaurar dados</Btn>} />
+    if (path === '/') return dashboard()
+    if (path === '/competicoes' || path === '/inscricoes') return competitionsPage()
+    if (compDetail) return competitionDetail(compDetail)
+    if (path === '/clubes' || clubDetail) return clubsPage()
+    if (path === '/tabelas') return tablesPage()
+    if (match) return <>
+      <div className="flex flex-wrap items-center gap-2"><Btn size="sm" kind="ghost" onClick={() => go('/partidas')}><Icon name="arrow" size={14} className="rotate-180" />Partidas</Btn><span className="font-mono text-xs text-dim">/ {match.id}</span></div>
+      <Court key={match.id} m={match} settings={settingsOf(match)} update={updateMatch} club={club} competition={compName(match.competition)} canEdit={!manager} />
+    </>
+    if (path === '/partidas') return matchesPage()
+    if (path === '/resultados' || bulletin) return resultsPage()
+    if (path === '/hospedagens') return staysPage()
+    if (path === '/administracao') return adminPage()
+    return <Empty title="Rota não encontrada" detail={`Nada em ${path}.`} action={<Btn onClick={() => go('/')}>Visão geral</Btn>} />
+  }
+
+  // ---------- Login ----------
+  if ((session === 'out' || path === '/login') && !isPublic) return <main className="grid min-h-dvh lg:grid-cols-[1fr_480px]">
+    <section className="hidden flex-col justify-between border-r border-line bg-rail p-10 lg:flex">
+      <Brand />
+      <div><p className="font-mono text-xs tracking-[.2em] text-acid">GESTÃO · COMPETIÇÃO · TEMPO REAL</p><h1 className="mt-3 font-display text-6xl leading-[.95] font-bold uppercase">O sistema operacional<br />do esporte.</h1></div>
+      <ul className="grid grid-cols-5 border border-line">{sports.map(s => <li key={s} className="grid justify-items-center gap-2 border-r border-line py-4 text-muted last:border-0"><Icon name={SPORTS[s].icon} size={22} className="text-acid" /><span className="font-display font-bold uppercase">{s}</span></li>)}</ul>
+    </section>
+    <section className="grid place-items-center p-6">
+      <form className="grid w-full max-w-sm gap-4" onSubmit={e => { e.preventDefault(); const pass = String(new FormData(e.currentTarget).get('password') || ''); if (pass.length < 6) { setReauthError('Credenciais inválidas (HTTP 401). A senha deve ter ao menos 6 caracteres.'); return } setReauthError(''); setSession('ready'); setScenario('normal'); go('/'); setToast(`Sessão iniciada · ${role}`) }}>
+        <div className="lg:hidden"><Brand /></div>
+        <div><h2 className="font-display text-3xl font-bold uppercase">Entrar</h2><p className="text-muted">Painel web · autenticação JWT</p></div>
+        {reauthError && <p role="alert" className="border border-[#5a2c25] bg-[#1d1210] p-3 text-danger">{reauthError}</p>}
+        <Label name="Perfil (simulação)"><select className={field} value={role} onChange={e => setRole(e.target.value as Role)}>{roles.map(r => <option key={r}>{r}</option>)}</select></Label>
+        <Label name="E-mail"><input key={role} name="email" type="email" required defaultValue={PEOPLE[role][2]} className={field} autoComplete="username" /></Label>
+        <Label name="Senha" hint="Protótipo: qualquer senha com 6+ caracteres."><input name="password" type="password" required defaultValue="zenith26" className={field} autoComplete="current-password" /></Label>
+        <Btn type="submit" kind="lime">Entrar <Icon name="arrow" size={16} /></Btn>
+        <button type="button" onClick={() => go('/portal')} className="flex items-center justify-center gap-2 text-muted hover:text-acid"><Icon name="globe" size={16} />Portal público (sem login)</button>
+      </form>
+    </section>
+  </main>
+
+  // ---------- Portal público ----------
+  if (isPublic) return <div className="min-h-dvh">
+    <header className="flex min-h-14 flex-wrap items-center gap-3 border-b border-line bg-rail px-4 py-2 sm:px-6"><Brand /><Tag tone="lime">Portal público · sem login</Tag><Btn size="sm" className="ml-auto" onClick={() => go(session === 'ready' ? '/' : '/login')}>Painel <Icon name="arrowUp" size={14} /></Btn></header>
+    <div className="border-b border-line px-4 py-2 sm:px-6"><SportSwitch value={sport} onChange={setSport} /></div>
+    <main className="mx-auto grid max-w-[1400px] gap-4 px-4 py-6 sm:px-6">{resultsPage(true)}</main>
+  </div>
+
+  // ---------- Shell ----------
+  const navLink = (label: string, to: string, icon: string, extra?: ReactNode) => {
+    const current = to === '/' ? path === '/' : path.startsWith(to) || (to === '/resultados' && route[0] === 'campeonatos') || (to === '/competicoes' && path === '/inscricoes')
+    return <a key={to} href={`#${to}`} title={label} aria-current={current ? 'page' : undefined} onClick={() => setDrawer(false)} className={`relative flex min-h-10 items-center gap-3 rounded-[2px] px-3 text-[14px] lg:justify-center lg:px-0 xl:justify-start xl:px-3 ${current ? 'bg-panel font-semibold text-acid shadow-[inset_2px_0_0_#b8f33d]' : 'text-muted hover:bg-panel hover:text-ink'}`}>
+      <Icon name={icon} size={17} /><span className="flex-1 lg:sr-only xl:not-sr-only">{label}</span>{extra}
+    </a>
+  }
+  return <div className="min-h-dvh">
+    <a href="#conteudo" onClick={e => { e.preventDefault(); document.getElementById('conteudo')?.focus() }} className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-acid focus:p-3 focus:text-base">Pular para o conteúdo</a>
+    {drawer && <button aria-label="Fechar navegação" className="fixed inset-0 z-30 bg-black/70 lg:hidden" onClick={() => setDrawer(false)} />}
+    <aside id="zenith-nav" className={`no-print fixed inset-y-0 left-0 z-40 w-[232px] flex-col border-r border-line bg-rail lg:flex lg:w-16 xl:w-[232px] ${drawer ? 'flex' : 'hidden'}`}>
+      <div className="flex h-14 shrink-0 items-center border-b border-line px-4 lg:justify-center lg:px-0 xl:justify-start xl:px-4"><a href="#/" aria-label="Zenith Sports OS — visão geral"><Brand className="lg:hidden xl:flex" /><Brand compact className="hidden lg:flex xl:hidden" /></a><Btn kind="ghost" size="sm" className="ml-auto lg:hidden" onClick={() => setDrawer(false)} aria-label="Fechar navegação"><Icon name="x" /></Btn></div>
+      <nav aria-label="Navegação principal" className="flex min-h-0 grow flex-col gap-0.5 overflow-y-auto p-2">
+        {NAV.filter(n => !(manager && n.path === '/tabelas')).map(n => navLink(n.label, n.path, n.icon, n.path === '/partidas' && live.length > 0 ? <span className="font-mono text-[11px] text-acid lg:absolute lg:top-1 lg:right-1.5 xl:static">{live.length}</span> : undefined))}
+        <p className="mt-4 mb-1 px-3 font-mono text-[10px] tracking-[.14em] text-dim lg:sr-only xl:not-sr-only">MÓDULOS</p>
+        {!manager && navLink('Hospedagem JIFS', '/hospedagens', 'bed', !hasJifs ? <span className="font-mono text-[10px] text-dim lg:hidden xl:inline">OFF</span> : undefined)}
+        {isAdmin && navLink('Financeiro & Admin', '/administracao', 'settings')}
+        <div className="mt-auto grid gap-1 border-t border-line pt-3 lg:hidden xl:grid">
+          <p className="px-3 font-mono text-[10px] tracking-[.14em] text-dim">FORA DO PAINEL</p>
+          <a href="#/portal" className="flex min-h-9 items-center gap-2 px-3 text-[13px] text-muted hover:text-acid"><Icon name="globe" size={15} />Portal público<Icon name="arrowUp" size={12} className="ml-auto" /></a>
+          <p className="flex flex-wrap gap-1 px-3 pb-1">{['App offline', 'Smartwatch', 'Switcher de câmeras'].map(x => <span key={x} title="Produto separado; não faz parte do painel web" className="border border-dashed border-line2 px-1.5 py-0.5 font-mono text-[10px] text-dim">{x}</span>)}</p>
+        </div>
+      </nav>
+    </aside>
+    <div className="lg:ml-16 xl:ml-[232px]">
+      <header className="no-print sticky top-0 z-20 border-b border-line bg-base/95 backdrop-blur">
+        <div className="flex h-14 items-center gap-2 px-3 sm:px-5">
+          <Btn kind="ghost" size="sm" className="lg:hidden" aria-label="Abrir navegação" aria-expanded={drawer} aria-controls="zenith-nav" onClick={() => setDrawer(true)}><Icon name="menu" /></Btn>
+          <nav aria-label="Trilha" className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted"><Icon name="grid" size={14} className="hidden sm:block" /><span className="hidden sm:inline">{cfg ? sport : 'Multiesporte'}</span><Icon name="chevron" size={12} className="hidden sm:block" /><span className="truncate text-ink">{clubDetail?.name || compDetail?.name || (bulletin ? 'Boletim oficial' : match ? `Partida ${match.id}` : [...NAV, { label: 'Hospedagem JIFS', path: '/hospedagens' }, { label: 'Financeiro & Admin', path: '/administracao' }].find(n => n.path === path)?.label || 'Painel')}</span></nav>
+          <span className="ml-auto hidden items-center gap-1.5 border border-[#3f5419] px-2 py-1 font-mono text-[11px] text-acid md:flex" title="Fonte oficial: API. Neste protótipo os dados são simulados."><i className="size-1.5 rounded-full bg-acid" />API // ONLINE</span>
+          <div className="relative ml-auto md:ml-0">
+            <button onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label={`Sessão: ${PEOPLE[role][0]}, ${role}`} className="flex min-h-10 items-center gap-2 rounded-[2px] px-1.5 hover:bg-panel"><span className="grid size-8 place-items-center border border-line2 bg-panel font-mono text-xs font-semibold text-acid">{PEOPLE[role][1]}</span><span className="hidden text-left leading-tight sm:block"><span className="block text-[13px] font-semibold">{PEOPLE[role][0]}</span><span className="font-mono text-[10px] tracking-wide text-muted uppercase">{role}</span></span><Icon name="down" size={14} className="text-muted" /></button>
+            {menu && <div className="absolute right-0 z-30 mt-1 grid w-72 gap-3 border border-line2 bg-panel p-3 shadow-[0_12px_30px_rgba(0,0,0,.5)]">
+              <p className="font-mono text-[10px] tracking-[.14em] text-acid">SIMULADOR DE SESSÃO</p>
+              <Label name="Perfil · claims do JWT"><select className={field} value={role} onChange={e => { setRole(e.target.value as Role); setScenario('normal'); setMenu(false); setToast(`Token reemitido · ${e.target.value}`) }}>{roles.map(r => <option key={r}>{r}</option>)}</select></Label>
+              <Label name="Estado do módulo"><select className={field} value={scenario} onChange={e => { setScenario(e.target.value as Scenario); setMenu(false) }}><option value="normal">Dados carregados</option><option value="loading">Carregando (skeleton)</option><option value="empty">Vazio</option><option value="denied">Sem permissão (403)</option><option value="error">Erro de operação (503)</option></select></Label>
+              <div className="grid gap-1.5 border-t border-line pt-3">
+                {manager && <Btn size="sm" onClick={() => { setMenu(false); go('/clubes/vertice') }}>Abrir rota de outro clube</Btn>}
+                <Btn size="sm" onClick={() => { setSession('expired'); setMenu(false) }}>Expirar token (401)</Btn>
+                <Btn size="sm" kind="ghost" onClick={() => { setSession('out'); setMenu(false); go('/login') }}>Sair</Btn>
+              </div>
+            </div>}
+          </div>
+        </div>
+        <div className="flex items-center gap-3 border-t border-line px-3 py-1.5 sm:px-5">
+          <span className="hidden font-mono text-[10px] tracking-[.14em] text-dim md:block">MODALIDADE</span>
+          <SportSwitch value={sport} onChange={setSport} counts={liveCounts} />
+        </div>
+      </header>
+      {session === 'expired' && <div role="alert" className="no-print flex flex-wrap items-center gap-3 border-b border-[#5b4718] bg-[#16130b] px-3 py-2.5 text-alert sm:px-5"><Icon name="lock" size={18} /><p className="flex-1"><strong>Sessão expirada.</strong> O token JWT expirou. Suas alterações não salvas continuam na tela.</p><Btn size="sm" kind="lime" onClick={() => { setReauthError(''); setDraft({ kind: 'reauth' }) }}>Reautenticar</Btn></div>}
+      <main id="conteudo" tabIndex={-1} inert={session === 'expired'} className="mx-auto grid max-w-[1600px] gap-4 px-3 pt-5 pb-10 outline-none sm:px-5 xl:px-6">{workspace()}</main>
+    </div>
+    {draft?.kind === 'reauth' ? <Modal title="Reautenticar" onClose={() => setDraft(null)}>
+      <form className="grid gap-4" onSubmit={e => { e.preventDefault(); if (String(new FormData(e.currentTarget).get('password')).length < 6) { setReauthError('Senha inválida (HTTP 401).'); return } setSession('ready'); setDraft(null); setToast('Token renovado. Você continua de onde parou.') }}>
+        <p className="text-muted">Confirme a senha de <strong className="text-ink">{PEOPLE[role][2]}</strong> para emitir um novo token.</p>
+        {reauthError && <p role="alert" className="text-danger">{reauthError}</p>}
+        <Label name="Senha" hint="Protótipo: 6+ caracteres."><input name="password" type="password" required autoFocus className={field} autoComplete="current-password" /></Label>
+        <div className="flex justify-end gap-2"><Btn type="button" onClick={() => setDraft(null)}>Cancelar</Btn><Btn kind="lime" type="submit">Renovar sessão</Btn></div>
+      </form>
+    </Modal> : editor()}
+    {toast && <div role="status" className="fixed right-4 bottom-4 z-50 flex max-w-[calc(100%-2rem)] items-center gap-3 border border-line2 border-l-2 border-l-acid bg-panel py-2.5 pr-2 pl-4 shadow-[0_12px_30px_rgba(0,0,0,.5)]"><span className="flex-1">{toast}</span><Btn kind="ghost" size="sm" onClick={() => setToast('')} aria-label="Dispensar"><Icon name="x" size={14} /></Btn></div>}
+  </div>
+}

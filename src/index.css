@@ -1,19 +1,22 @@
-@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Rajdhani:wght@500;600;700&display=swap');
 @import 'tailwindcss';
 
 @theme {
-  --color-base: #090b0a;
-  --color-rail: #0d100e;
-  --color-panel: #131714;
-  --color-inset: #101410;
-  --color-line: #292f29;
-  --color-ink: #f5f7f5;
-  --color-muted: #a6afa7;
-  --color-acid: #bdff2e;
-  --color-alert: #ffd080;
-  --font-sans: 'DM Sans', sans-serif;
-  --font-display: 'Barlow Condensed', Impact, sans-serif;
-  --font-mono: 'IBM Plex Mono', monospace;
+  --color-base: #080b0a;
+  --color-panel: #151a17;
+  --color-ink: #f4f7f5;
+  --color-acid: #b8f33d;
+  --color-rail: #0b0f0d;
+  --color-inset: #101411;
+  --color-line: #232a25;
+  --color-line2: #323b35;
+  --color-muted: #8f9a92;
+  --color-dim: #5f6a62;
+  --color-alert: #e9b949;
+  --color-danger: #ef6a57;
+  --font-sans: 'Barlow', ui-sans-serif, sans-serif;
+  --font-display: 'Rajdhani', 'Barlow', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
 }
 
 @layer base {
@@ -23,15 +26,24 @@
   }
 
   body {
-    @apply bg-base text-ink font-sans text-sm;
+    @apply bg-base font-sans text-[15px] text-ink;
     color-scheme: dark;
   }
 
-  button:not(:disabled), summary { cursor: pointer; }
-  ::selection { color: #090b0a; background: #bdff2e; }
+  button:not(:disabled),
+  summary,
+  select,
+  label:has(input[type='checkbox'], input[type='radio']) {
+    cursor: pointer;
+  }
+
+  ::selection {
+    color: #080b0a;
+    background: #b8f33d;
+  }
 
   :where(a, button, input, select, textarea, summary, [role='button'], [role='tab']):focus-visible {
-    outline: 2px solid currentColor;
+    outline: 2px solid #b8f33d;
     outline-offset: 2px;
   }
 
@@ -44,5 +56,14 @@
       scroll-behavior: auto !important;
       transition-duration: 0.01ms !important;
     }
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .print-full {
+    margin: 0 !important;
   }
 }
