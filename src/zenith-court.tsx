@@ -107,7 +107,7 @@ export default function Court({ m, settings, update, club, competition, canEdit 
         <tbody>{[0, 1].map(side => <tr key={side} className="border-t border-line"><th className="px-3 py-2 text-left font-medium">{club(side ? m.away : m.home)?.code}</th>{Array.from({ length: settings.bestOf }, (_, i) => { const done = m.sets[i]?.split('-').map(Number); const val = done ? done[side] : i === m.sets.length && m.status === 'live' ? m.points[side] : ''; return <td key={i} className={done && done[side] > done[1 - side] ? 'text-acid' : ''}>{val}</td> })}</tr>)}</tbody></table></div>}
       <div className="grid border-t border-line md:grid-cols-2">{team(0)}{team(1)}</div>
       <div className="flex flex-wrap items-center gap-2 border-t border-line bg-inset px-4 py-3">
-        {!canEdit && <span className="flex items-center gap-2 text-muted"><Icon name="lock" size={16} />Somente leitura — operação restrita a organizadores e administradores.</span>}
+        {!canEdit && <span className="flex items-center gap-2 text-muted"><Icon name="lock" size={16} />{m.status === 'done' ? 'Partida encerrada · somente leitura' : 'Somente leitura'}</span>}
         {canEdit && m.status === 'next' && <Btn kind="lime" onClick={() => update(p => ({ ...p, status: 'live', log: add(p, 'Partida iniciada') }))}><Icon name="play" size={16} />Iniciar partida</Btn>}
         {active && <>
           {!volley && <Btn disabled={m.period >= settings.periods} onClick={nextPeriod}>Encerrar {m.period}º {cfg.period.toLowerCase()}</Btn>}

@@ -10,14 +10,14 @@ export type Settings = { periods: number; periodMin: number; bestOf: number; set
 export type TeamStat = { fouls: number; yellow: number; red: number; excl: number; timeouts: number }
 export type Row = { id: string; j: number; v: number; e: number; d: number; pro: number; con: number; pts: number }
 export type MatchStatus = 'live' | 'next' | 'done'
-export type Competition = { id: string; name: string; sport: Sport; phase: string; rules: string; open: boolean; own: boolean; jifs: boolean; settings: Settings; season: string }
+export type Competition = { championship: string; id: string; name: string; sport: Sport; phase: string; rules: string; open: boolean; own: boolean; jifs: boolean; settings: Settings; season: string }
 export type Photo = { url: string; label: string; kind: string }
-export type Match = { id: string; competition: string; sport: Sport; phase: string; home: string; away: string; score: [number, number]; points: [number, number]; sets: string[]; period: number; seconds: number; status: MatchStatus; day: string; time: string; court: string; log: string[]; photos: Photo[]; stats: [TeamStat, TeamStat]; serve: 0 | 1 }
+export type Match = { password: string; id: string; competition: string; sport: Sport; phase: string; home: string; away: string; score: [number, number]; points: [number, number]; sets: string[]; period: number; seconds: number; status: MatchStatus; day: string; time: string; court: string; log: string[]; photos: Photo[]; stats: [TeamStat, TeamStat]; serve: 0 | 1 }
 export type Club = { id: string; name: string; city: string; code: string; color: string }
 export type Athlete = { id: string; name: string; club: string; sport: Sport; position: string; number: number; status: 'Regular' | 'Pendente' | 'Suspenso'; minor: boolean; docs: boolean[] }
 export type EntryStatus = 'Pendente' | 'Aprovada' | 'Rejeitada'
 export type Entry = { id: string; club: string; competition: string; status: EntryStatus; athletes: number; docs: boolean[] }
-export type Stay = { id: string; delegation: string; location: string; beds: string; checkin: string }
+export type Stay = { championship?: string; id: string; delegation: string; location: string; beds: string; checkin: string }
 
 type Column = [string, (r: Row) => string | number]
 export type SportConfig = {
@@ -109,8 +109,9 @@ export const clock = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0
 export const pad = (n: number) => String(n).padStart(2, '0')
 const blank = (): TeamStat => ({ fouls: 0, yellow: 0, red: 0, excl: 0, timeouts: 0 })
 
+export const newPassword = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2,'0')).join('')
 export function fixture(id: string, c: { id: string; sport: Sport }, phase: string, home: string, away: string, status: MatchStatus, offset: number, time: string): Match {
-  return { id, competition: c.id, sport: c.sport, phase, home, away, score: [0, 0], points: [0, 0], sets: [], period: 1, seconds: 0, status, day: dates(offset), time, court: SPORTS[c.sport].venue, log: [], photos: [], stats: [blank(), blank()], serve: 0 }
+  return { password: newPassword(), id, competition: c.id, sport: c.sport, phase, home, away, score: [0, 0], points: [0, 0], sets: [], period: 1, seconds: 0, status, day: dates(offset), time, court: SPORTS[c.sport].venue, log: [], photos: [], stats: [blank(), blank()], serve: 0 }
 }
 
 export function rank(list: Match[], sport: Sport, teams: string[] = []): Row[] {
@@ -166,10 +167,11 @@ const compDefs: [string, string, Sport, string[], boolean, boolean, boolean][] =
   ['jifs-regional', 'JIFS Regional · Vôlei', 'Vôlei', ['atlas', 'norte', 'aurora', 'uniao'], true, true, true],
   ['circuito-serra', 'Circuito da Serra de Basquete', 'Basquete', ['litoral', 'aurora', 'serra', 'vertice'], false, true, false],
   ['taca-arena', 'Taça Arena de Handebol', 'Handebol', ['aurora', 'raio', 'uniao', 'atlas'], true, true, false],
+  ['jifs-futsal', 'JIFS Regional · Futsal', 'Futsal', ['atlas', 'norte', 'aurora', 'uniao'], true, true, true],
   ['aberto-norte', 'Aberto do Norte de Futsal', 'Futsal', ['norte', 'litoral', 'serra', 'atlas'], true, false, false],
 ]
 
-export const competitionsSeed: Competition[] = compDefs.map(([id, name, sport, , open, own, jifs]) => ({ id, name, sport, phase: phases[0], rules: SPORTS[sport].rules, open, own, jifs, settings: { ...SPORTS[sport].defaults }, season: '2026' }))
+export const competitionsSeed: Competition[] = compDefs.map(([id, name, sport, , open, own, jifs]) => ({ championship: jifs ? 'JIFS Regional 2026' : name, id, name, sport, phase: phases[0], rules: SPORTS[sport].rules, open, own, jifs, settings: { ...SPORTS[sport].defaults }, season: '2026' }))
 
 const PAIRS = [[1, 2], [0, 3], [1, 3], [0, 1], [2, 3], [0, 2]]
 const SLOTS: [MatchStatus, number][] = [['done', -9], ['done', -6], ['done', -2], ['live', 0], ['next', 0], ['next', 3]]
@@ -201,7 +203,7 @@ export const matchesSeed: Match[] = compDefs.flatMap(([cid, , sport, teams, , ow
   PAIRS.map(([a, b], i) => {
     const cfg = SPORTS[sport]
     const status: MatchStatus = SLOTS[i][0] === 'live' && !own ? 'next' : SLOTS[i][0]
-    const time = i === 3 ? ['14:00', '15:30', '14:20', '16:10', '17:00', '14:00'][ci] : ['19:00', '20:30', '18:00', '19:30', '21:00', '20:00'][(ci + i) % 6]
+    const time = i === 3 ? ['14:00', '15:30', '14:20', '16:10', '17:00', '14:00','15:00'][ci] : ['19:00', '20:30', '18:00', '19:30', '21:00', '20:00'][(ci + i) % 6]
     const m = fixture(`${cfg.code}-${String(ci * 10 + i + 1).padStart(3, '0')}`, { id: cid, sport }, phases[0], teams[a], teams[b], status, SLOTS[i][1] + (status !== SLOTS[i][0] ? 1 : 0), time)
     if (status === 'done') {
       m.score = [...DONE[sport][i]] as [number, number]

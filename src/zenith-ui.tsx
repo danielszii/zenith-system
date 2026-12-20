@@ -17,11 +17,8 @@ const icons: Record<string,string> = {
 export function Icon({ name, size = 18, className = '' }: { name: string; size?: number; className?: string }) {
   return <svg aria-hidden="true" className={`shrink-0 ${className}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={icons[name] || icons.grid} /></svg>
 }
-export function Mark({className=''}:{className?:string}) {
-  return <svg aria-hidden="true" className={className} viewBox="205 100 980 925" fill="currentColor"><path d="M206 599C206 326 424 102 694 102v111c-211 0-381 170-381 386Zm488-386c189 0 344 145 369 330h-98c-22-128-135-223-271-223Zm488 327c17 257-201 483-488 483V918c224 0 393-169 381-378ZM694 919c-198 0-357-142-374-320h100c17 127 130 224 274 222Z M500 396h319L708 503H400Zm138 235h323L851 735H529Z"/></svg>
-}
-export function Brand({compact=false,className=''}:{compact?:boolean;className?:string}) {
-  return <span className={`flex items-center gap-2.5 ${className}`} aria-label="Zenith Sports OS"><Mark className="w-8 shrink-0 text-acid"/>{!compact&&<span className="grid w-[112px] gap-[5px]"><svg aria-hidden="true" viewBox="254 207 1534 224" fill="currentColor"><path d="M373 229h238L414 383h142l-61 47H254l192-154H311zm284 0h192l-14 45H684l-9 30h106l-14 44H663l-11 35h151l-14 47H557l48-162q12-39 52-39zm213 0h68q13 0 24 16l73 99 35-115h78l-58 201h-70q-10 0-19-10l-77-105-33 115h-80zm302 0h79l-58 201h-79zm102 0h213l-31 45h-57l-44 156h-81l44-156h-57zm230 0h80l-20 72h110l20-67 94-27-66 223h-85l23-81h-110l-23 81h-81z"/></svg><span aria-hidden="true" className="text-center font-mono text-[8.5px] leading-none tracking-[.42em] text-acid">SPORTS OS</span></span>}</span>
+export function Brand({ className = 'w-11' }: { className?: string }) {
+  return <img src="/zenith-isotipo.png" alt="Zenith Sports OS" width={1389} height={1132} className={`block h-auto shrink-0 object-contain ${className}`} />
 }
 
 export const field = 'min-h-10 w-full rounded-[2px] border border-line2 bg-base px-3 text-ink placeholder:text-dim hover:border-muted disabled:opacity-60'

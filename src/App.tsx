@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useLocalList, useCourtLock, validAccess, type Operator } from './zenith-local'
+import { newPassword } from './zenith-data'
+import Championships, { type Championship } from './zenith-championships'
+import Login from './zenith-login'
 import Court from './zenith-court'
 import {
-  MY_CLUB, SPORTS, athletesSeed, clock, clubsSeed, competitionsSeed, dateLabel, dates, entriesSeed, fixture, formatOf, matchesSeed, pad, phases, rank, roles, sportKpis, sports, staysSeed, uid,
+  MY_CLUB, SPORTS, athletesSeed, clock, clubsSeed, competitionsSeed, dateLabel, dates, entriesSeed, fixture, formatOf, matchesSeed, pad, phases, rank, sportKpis, sports, staysSeed, uid,
   type Athlete, type Club, type Competition, type Entry, type EntryStatus, type Match, type Role, type Settings, type Sport, type SportFilter, type Stay,
 } from './zenith-data'
 import { Brand, Btn, Crest, Digit, Empty, Icon, Label, Modal, PageTitle, Panel, Skeleton, Table, Tag, field } from './zenith-ui'
@@ -9,12 +13,13 @@ import { Brand, Btn, Crest, Digit, Empty, Icon, Label, Modal, PageTitle, Panel, 
 type Scenario = 'normal' | 'loading' | 'empty' | 'denied' | 'error'
 type Draft = { kind: string; id?: string; context?: string }
 
+const emptyEvents: Championship[] = []
 const NAV = [
   { label: 'Visão geral', path: '/', icon: 'grid' },
   { label: 'Competições & Inscrições', path: '/competicoes', icon: 'trophy' },
   { label: 'Clubes & Atletas', path: '/clubes', icon: 'users' },
   { label: 'Tabela & Chaveamento', path: '/tabelas', icon: 'bracket' },
-  { label: 'Operar partida', path: '/partidas', icon: 'activity' },
+  { label: 'Partidas', path: '/partidas', icon: 'activity' },
   { label: 'Resultados & Boletim', path: '/resultados', icon: 'file' },
 ]
 const DOCS = ['Ficha de inscrição', 'Elenco documentado', 'Termo do responsável']
@@ -79,18 +84,35 @@ function Bracket({ semis, final, name, open }: { semis: (Match | undefined)[]; f
 
 export default function App() {
   const [path, setPath] = useState(getPath)
-  const [role, setRole] = useState<Role>('Organizador')
-  const [session, setSession] = useState<'ready' | 'expired' | 'out'>('ready')
-  const [sport, setSportState] = useState<SportFilter>(readSport)
+  const [events, setEvents] = useLocalList<Championship>('championships', emptyEvents)
+  const [identity, setIdentity] = useState<{email: string; password: string} | null>(() => JSON.parse(sessionStorage.getItem('zenith.organizer') || 'null'))
+  const [loginRole, setLoginRole] = useState<Role>('Organizador')
+  const [manualId, setManualId] = useState('')
+  const [deskLogin, setDeskLogin] = useState(false)
+  const [operator, setOperator] = useState<Operator | null>(() => JSON.parse(sessionStorage.getItem('zenith.desk') || 'null'))
+  const [role, setRole] = useState<Role>(() => identity ? 'Organizador' : sessionStorage.getItem('zenith.profile') === 'Gestor de Clube' ? 'Gestor de Clube' : 'Administrador')
+  const [session, setSession] = useState<'ready' | 'expired' | 'out'>(() => identity || sessionStorage.getItem('zenith.profile') ? 'ready' : 'out')
+  const [savedSport, setSportState] = useState<SportFilter>(readSport)
   const [scenario, setScenario] = useState<Scenario>('normal')
   const [menu, setMenu] = useState(false)
   const [drawer, setDrawer] = useState(false)
-  const [competitions, setCompetitions] = useState(competitionsSeed)
-  const [clubs, setClubs] = useState(clubsSeed)
+  const [competitions, setCompetitions] = useLocalList('competitions', competitionsSeed)
+  const [clubs, setClubs] = useLocalList('clubs', clubsSeed)
   const [athletes, setAthletes] = useState(athletesSeed)
-  const [matches, setMatches] = useState(matchesSeed)
-  const [entries, setEntries] = useState(entriesSeed)
-  const [stays, setStays] = useState<Stay[]>(staysSeed)
+  const [storedMatches, saveMatches] = useLocalList('matches', matchesSeed)
+  // URLs de fotos são válidas somente na aba que abriu os arquivos.
+  const [photos, setPhotos] = useState<Record<string, Match['photos']>>({})
+  const matches = storedMatches.map(m => photos[m.id] ? { ...m, photos: photos[m.id] } : m)
+  const setMatches = useCallback((change: (list: Match[]) => Match[]) => {
+    saveMatches(list => {
+      const next = change(list.map(m => photos[m.id] ? { ...m, photos: photos[m.id] } : m))
+      if (next.some(m => m.photos.length && photos[m.id] !== m.photos))
+        setPhotos(Object.fromEntries(next.filter(m => m.photos.length).map(m => [m.id, m.photos])))
+      return next
+    })
+  }, [photos, saveMatches])
+  const [entries, setEntries] = useLocalList('entries', entriesSeed)
+  const [allStays, setStays] = useLocalList<Stay>('stays', staysSeed)
   const [admin, setAdmin] = useState(ADMIN_SEED)
   const [adminTab, setAdminTab] = useState('Usuários')
   const [query, setQuery] = useState('')
@@ -120,8 +142,6 @@ export default function App() {
   }, [drawer, menu])
 
   const isAdmin = role === 'Administrador', manager = role === 'Gestor de Clube'
-  const cfg = sport === 'Todas' ? null : SPORTS[sport]
-  const inSport = (s: Sport) => sport === 'Todas' || s === sport
   const club = (id: string) => clubs.find(c => c.id === id)
   const comp = (id: string) => competitions.find(c => c.id === id)
   const nameOf = (id: string) => club(id)?.name || 'A definir'
@@ -129,7 +149,16 @@ export default function App() {
   const settingsOf = (m: Match): Settings => comp(m.competition)?.settings || SPORTS[m.sport].defaults
 
   // Escopo do perfil (equivalente ao filtro aplicado pela API com base no JWT).
-  const roleComps = competitions.filter(c => isAdmin || (manager ? c.open || entries.some(e => e.club === MY_CLUB && e.competition === c.id) : c.own))
+  const organizer = role === 'Organizador'
+  const account = events.find(x => identity && x.password && x.email === identity.email && x.password === identity.password)
+  const current = organizer && path !== '/portal' ? account?.name || '' : ''
+  const person = organizer && account ? [account.contact, account.contact.slice(0, 2).toUpperCase(), account.email] : PEOPLE[role]
+  const catalog = [...events, ...[...new Set(competitions.map(c => c.championship))].filter(name => !events.some(x => x.name === name)).map(name => ({name, contact: '', email: '', rules: '', password: ''}))]
+  const roleComps = competitions.filter(c => isAdmin || (manager ? c.open || entries.some(e => e.club === MY_CLUB && e.competition === c.id) : c.championship === current))
+  const available = sports.filter(s => roleComps.some(c => c.sport === s))
+  const sport = current && savedSport !== 'Todas' && !available.includes(savedSport) ? 'Todas' : savedSport
+  const cfg = sport === 'Todas' ? null : SPORTS[sport]
+  const inSport = (s: Sport) => sport === 'Todas' || s === sport
   const roleIds = new Set(roleComps.map(c => c.id))
   const roleMatches = matches.filter(m => roleIds.has(m.competition) && (!manager || m.home === MY_CLUB || m.away === MY_CLUB))
   const roleEntries = entries.filter(e => roleIds.has(e.competition) && (!manager || e.club === MY_CLUB))
@@ -137,13 +166,18 @@ export default function App() {
   const comps = roleComps.filter(c => inSport(c.sport))
   const compIds = new Set(comps.map(c => c.id))
   const games = roleMatches.filter(m => inSport(m.sport))
+  const formatSummary = (s: Sport) => {
+    const formats = [...new Set(roleComps.filter(c => c.sport === s).map(c => formatOf(s, c.settings)))]
+    return formats.length > 1 ? 'Formatos por categoria' : formats[0] || formatOf(s, SPORTS[s].defaults)
+  }
   const subs = roleEntries.filter(e => compIds.has(e.competition))
-  const sportClubIds = new Set(entries.filter(e => e.status !== 'Rejeitada' && competitions.some(c => c.id === e.competition && inSport(c.sport))).map(e => e.club))
-  const visibleClubs = clubs.filter(c => (manager ? c.id === MY_CLUB : sport === 'Todas' || sportClubIds.has(c.id)))
-  const visibleAthletes = athletes.filter(a => (manager ? a.club === MY_CLUB : true) && inSport(a.sport))
+  const sportClubIds = new Set(entries.filter(e => e.status !== 'Rejeitada' && compIds.has(e.competition)).map(e => e.club))
+  const visibleClubs = clubs.filter(c => (manager ? c.id === MY_CLUB : (!current && sport === 'Todas') || sportClubIds.has(c.id)))
+  const visibleAthletes = athletes.filter(a => (manager ? a.club === MY_CLUB : true) && inSport(a.sport) && (!current || sportClubIds.has(a.club) && available.includes(a.sport)))
   const live = games.filter(m => m.status === 'live')
   const upcoming = games.filter(m => m.status === 'next').sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time))
   const pending = subs.filter(e => e.status === 'Pendente')
+  const stays = allStays.filter(s => !organizer || (s.championship || 'JIFS Regional 2026') === current)
   const jifsComps = roleComps.filter(c => c.jifs)
   const hasJifs = !manager && comps.some(c => c.jifs)
   const liveCounts = Object.fromEntries(sports.map(s => [s, roleMatches.filter(m => m.sport === s && m.status === 'live').length]))
@@ -159,6 +193,8 @@ export default function App() {
   useEffect(() => { if (entitySport && sport !== 'Todas' && sport !== entitySport) setSport(entitySport) }, [entitySport]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const denied =
+    (path === '/campeonatos' && !isAdmin) ||
+    (!!clubDetail && organizer && !visibleClubs.includes(clubDetail)) ||
     (!!clubDetail && manager && clubDetail.id !== MY_CLUB) ||
     (!!compDetail && !roleIds.has(compDetail.id)) ||
     (!!bulletin && !roleIds.has(bulletin.id)) ||
@@ -167,9 +203,22 @@ export default function App() {
     (path === '/hospedagens' && manager) ||
     (path === '/tabelas' && manager)
 
-  const updateMatch = useCallback((fn: (m: Match) => Match) => setMatches(list => list.map(m => (m.id === route[1] ? fn(m) : m))), [route[1]]) // eslint-disable-line react-hooks/exhaustive-deps
+  const assigned = operator && matches.find(m => validAccess(m, operator))
+  const activeId = operator ? assigned?.id : (!organizer || !!account) && !denied && !manager && session === 'ready' ? match?.id : undefined
+  const editing = useCourtLock(assigned?.status === 'done' ? undefined : activeId)
+  const updateMatch = useCallback((fn: (m: Match) => Match) => {
+    if (!editing) return
+    setMatches(list => list.map(m => {
+      if (m.id !== activeId || (operator && (!validAccess(m, operator) || m.status === 'done'))) return m
+      const next = fn(m)
+      if (operator && next.log !== m.log && next.log.length > m.log.length)
+        return { ...next, log: [next.log[0] + ' · ' + operator.name, ...next.log.slice(1)] }
+      return next
+    }))
+  }, [activeId, editing, operator, setMatches])
   const report = (msg: string) => { setToast(msg); setAdmin(old => ({ ...old, Auditoria: [[msg, role, now()], ...old.Auditoria] })) }
   const open = (kind: string, id?: string, context?: string) => {
+    if (!isAdmin && kind.includes('competição')) return
     setFormError('')
     const s = comp(id || '')?.sport || athletes.find(a => a.id === id)?.sport || comp(context || '')?.sport
     setFormSport(s || (sport === 'Todas' ? 'Futsal' : sport))
@@ -232,18 +281,21 @@ export default function App() {
     const k = draft.kind
     if (data.has('name') && v('name').length < 2) return fail('Nome: informe pelo menos 2 caracteres.')
     if (k.includes('competição')) {
+      if (!isAdmin || !catalog.some(x => x.name === v('championship'))) return fail('Selecione um campeonato cadastrado pela Zenith.')
       const old = comp(draft.id || '')
-      if (competitions.some(c => c.name.toLowerCase() === v('name').toLowerCase() && c.id !== old?.id)) return fail('API 409 · Já existe uma competição com esse nome.')
+      if (competitions.some(c => c.championship === v('championship') && c.name.toLowerCase() === v('name').toLowerCase() && c.id !== old?.id)) return fail('API 409 · Já existe uma competição com esse nome.')
+      if (old && old.championship !== v('championship')) return fail('A modalidade pertence a outro campeonato.')
       if (old && old.sport !== formSport && gamesOf(old.id).length) return fail('API 422 · A modalidade não pode mudar com partidas já cadastradas.')
       const settings: Settings = formSport === 'Vôlei'
         ? { ...SPORTS['Vôlei'].defaults, bestOf: n('bestOf'), setPoints: n('setPoints'), tiePoints: n('tiePoints') }
         : { ...SPORTS[formSport].defaults, periods: n('periods'), periodMin: n('periodMin') }
       if (formSport === 'Vôlei' ? settings.setPoints < 15 || settings.setPoints > 30 || settings.tiePoints < 10 || settings.tiePoints > settings.setPoints : settings.periodMin < 5 || settings.periodMin > 60) return fail('Formato: valores fora do intervalo permitido para a modalidade.')
-      const next: Competition = { id: old?.id || uid('CMP').toLowerCase(), name: v('name'), sport: formSport, phase: old?.phase || phases[0], rules: v('rules'), open: data.has('open'), own: old?.own ?? true, jifs: data.has('jifs'), settings, season: v('season') || '2026' }
+      if (!v('rules')) return fail('Preencha o regulamento da modalidade.')
+      const next: Competition = { championship: v('championship'), id: old?.id || uid('CMP').toLowerCase(), name: v('name'), sport: formSport, phase: old?.phase || phases[0], rules: v('rules'), open: data.has('open'), own: old?.own ?? true, jifs: data.has('jifs'), settings, season: v('season') || '2026' }
       setCompetitions(all => (old ? all.map(c => (c.id === old.id ? next : c)) : [...all, next]))
       report(`${next.name}: competição ${old ? 'atualizada' : 'criada'} (${formSport}).`)
       if (sport !== 'Todas' && sport !== formSport) setSport(formSport)
-      go(`/competicoes/${next.id}`)
+      go('/campeonatos')
     } else if (k.includes('clube')) {
       if (!/^[A-Za-z]{2,4}$/.test(v('code'))) return fail('Sigla: use de 2 a 4 letras, sem acento.')
       const old = club(draft.id || '')
@@ -261,7 +313,7 @@ export default function App() {
       report(`Atleta ${next.name} salvo (${formSport} · ${next.position}).`)
     } else if (k === 'Nova inscrição') {
       const team = manager ? MY_CLUB : v('club'), cid = v('competition')
-      if (!cid) return fail('Selecione uma competição com inscrições abertas.')
+      if (!comps.some(c => c.id === cid && c.open)) return fail('Selecione uma competição com inscrições abertas.')
       if (entries.some(r => r.club === team && r.competition === cid && r.status !== 'Rejeitada')) return fail('API 409 · Este clube já tem inscrição ativa nesta competição.')
       const max = SPORTS[comp(cid)!.sport].roster
       if (n('athletes') < SPORTS[comp(cid)!.sport].onCourt || n('athletes') > max) return fail(`Atletas: ${comp(cid)!.sport} exige entre ${SPORTS[comp(cid)!.sport].onCourt} e ${max} inscritos.`)
@@ -269,9 +321,18 @@ export default function App() {
       report(`Inscrição de ${nameOf(team)} enviada para análise.`)
     } else if (k.includes('hospedagem')) {
       if (n('beds') < 1) return fail('Vagas: informe pelo menos 1.')
-      const next: Stay = { id: draft.id || uid('HOS'), delegation: v('name'), location: v('location'), beds: v('beds'), checkin: v('checkin') }
+      const next: Stay = { championship: current || allStays.find(s => s.id === draft.id)?.championship || 'JIFS Regional 2026', id: draft.id || uid('HOS'), delegation: v('name'), location: v('location'), beds: v('beds'), checkin: v('checkin') }
       setStays(all => (draft.id ? all.map(s => (s.id === draft.id ? next : s)) : [...all, next]))
       report(`Hospedagem de ${next.delegation} salva.`)
+    } else if (k === 'Nova partida') {
+      const c = comps.find(x => x.id === v('competition'))
+      if (!c || ![v('home'), v('away')].every(id => teamsOf(c.id).includes(id))) return fail('Selecione duas equipes aprovadas.')
+      if (v('home') === v('away')) return fail('Escolha equipes diferentes.')
+      const game = fixture(uid(SPORTS[c.sport].code), c, c.phase, v('home'), v('away'), 'next', 0, v('time'))
+      setMatches(all => [...all, { ...game, day: v('day'), court: v('court') }])
+      setFilter('')
+      report('Partida criada com acesso de mesário.')
+      return open('Acesso do mesário', game.id)
     } else if (k === 'Agendar partida') {
       setMatches(all => all.map(m => (m.id === draft.id ? { ...m, day: v('day'), time: v('time'), court: v('court') } : m)))
       report(`Partida ${draft.id} reagendada.`)
@@ -289,6 +350,29 @@ export default function App() {
     const fcfg = SPORTS[formSport]
     const input = (label: string, key: string, value: string | number = '', type = 'text', extra: Record<string, unknown> = {}) => <Label name={label}><input name={key} type={type} defaultValue={value} required className={field} {...extra} /></Label>
     const check = (label: string, key: string, checked = false) => <label className="flex min-h-10 items-center gap-2.5"><input name={key} type="checkbox" defaultChecked={checked} className="size-[18px] accent-[#b8f33d]" />{label}</label>
+    const manual = comps.find(x => x.id === manualId) || comps[0]
+    if (k === 'Acesso do mesário' && m && !manager) {
+      const change = (password: string) => {
+        setMatches(all => all.map(x => x.id === m.id ? { ...x, password } : x))
+        setFormError('')
+        report((password ? 'Senha renovada' : 'Acesso revogado') + ' · ' + m.id)
+      }
+      return <Modal title={k} onClose={close}><div className="grid gap-4">
+        <div><Tag tone="lime">{m.sport}</Tag><h3 className="mt-2 font-display text-xl font-bold">{nameOf(m.home)} × {nameOf(m.away)}</h3>
+        <p className="text-muted">{compName(m.competition)} · {dateLabel(m.day)} · {m.time}</p></div>
+        {m.password ? <>
+          <Label name="Usuário"><input className={field} readOnly value={m.id} /></Label>
+          <Label name="Senha temporária"><input className={field} readOnly value={m.password} /></Label>
+          <p className="text-sm text-muted">Protótipo local. Abra o login em outra aba deste navegador para acompanhar a partida aqui.</p>
+          <div className="flex flex-wrap gap-2"><Btn onClick={async () => {
+            try { await navigator.clipboard.writeText([location.href.split('#')[0] + '#/mesa', m.id, m.password].join('\n')); setFormError('Acesso copiado.') }
+            catch { setFormError('Copie os campos acima manualmente.') }
+          }}>Copiar acesso</Btn><a className="inline-flex items-center px-3 text-acid hover:underline" href="#/mesa" target="_blank" rel="noopener">Abrir login ↗</a></div>
+        </> : <Tag>Acesso revogado</Tag>}
+        {formError && <p role="status">{formError}</p>}
+        <div className="flex flex-wrap gap-2 border-t border-line pt-3"><Btn onClick={() => change(newPassword())}>Gerar nova senha</Btn>{m.password && <Btn onClick={() => change('')}>Revogar acesso</Btn>}</div>
+      </div></Modal>
+    }
     const actions = <div className="flex justify-end gap-2 border-t border-line pt-4"><Btn type="button" onClick={close}>Cancelar</Btn><Btn type="submit" kind="lime">Salvar</Btn></div>
     const error = formError && <p role="alert" className="flex gap-2 border border-[#5a2c25] bg-[#1d1210] p-3 text-danger"><Icon name="alert" size={18} />{formError}</p>
     const sportPicker = (locked = false) => <fieldset className="grid gap-1.5"><legend className="mb-1.5 font-mono text-[11px] tracking-[.08em] text-muted uppercase">Modalidade</legend>
@@ -319,9 +403,10 @@ export default function App() {
     return <Modal title={k} onClose={close} wide={k.includes('competição')}>
       <form className="grid gap-4" onSubmit={save} noValidate={false}>
         {error}
-        {k.includes('competição') && <>
+        {isAdmin && k.includes('competição') && <>
+          <Label name="Campeonato"><input name="championship" required readOnly className={field} value={c?.championship || draft.context || ''} /></Label>
           {sportPicker(!!c && gamesOf(c.id).length > 0)}
-          <div className="grid gap-3 sm:grid-cols-[1fr_120px]">{input('Nome da competição', 'name', c?.name, 'text', { placeholder: `Ex.: Copa de ${formSport} 2026` })}{input('Temporada', 'season', c?.season || '2026')}</div>
+          <div className="grid gap-3 sm:grid-cols-[1fr_120px]">{input('Nome da competição / categoria', 'name', c?.name, 'text', { placeholder: `Ex.: Copa de ${formSport} 2026` })}{input('Temporada', 'season', c?.season || '2026')}</div>
           <fieldset key={formSport} className="grid gap-3 border border-line bg-inset p-3"><legend className="px-1 font-mono text-[11px] tracking-[.08em] text-acid uppercase">Formato · {formSport}</legend>
             {formSport === 'Vôlei' ? <div className="grid grid-cols-3 gap-3">
               <Label name="Partida"><select name="bestOf" defaultValue={c?.sport === 'Vôlei' ? c.settings.bestOf : 5} className={field}><option value={3}>Melhor de 3</option><option value={5}>Melhor de 5</option></select></Label>
@@ -354,6 +439,16 @@ export default function App() {
           <fieldset className="grid border border-line"><legend className="mb-1.5 font-mono text-[11px] tracking-[.08em] text-muted uppercase">Checklist de documentos</legend>{DOCS.map((d, i) => <div key={d} className="border-b border-line px-3 last:border-0">{check(d, `doc${i}`)}</div>)}</fieldset>
         </>}
         {k.includes('hospedagem') && <>{input('Delegação / equipe', 'name', st?.delegation)}{input('Local', 'location', st?.location)}<div className="grid grid-cols-2 gap-3">{input('Vagas', 'beds', st?.beds, 'number', { min: 1 })}{input('Check-in', 'checkin', st?.checkin || dates(), 'date')}</div></>}
+        {k === 'Nova partida' && manual && <>
+          <Label name="Competição"><select className={field} name="competition" value={manual.id} onChange={e => setManualId(e.target.value)}>{comps.map(x => <option key={x.id} value={x.id}>{x.name} · {x.sport}</option>)}</select></Label>
+          <div key={manual.id} className="grid gap-3">
+            {['home','away'].map(side => <Label key={side} name={side === 'home' ? 'Mandante' : 'Visitante'}><select className={field} name={side} required defaultValue=""><option value="">Selecione a equipe</option>{teamsOf(manual.id).map(id => <option key={id} value={id}>{nameOf(id)}</option>)}</select></Label>)}
+            {teamsOf(manual.id).length < 2 && <p className="text-alert">Aprove pelo menos duas equipes nesta competição.</p>}
+            <div className="grid grid-cols-2 gap-3">{input('Data','day',dates(),'date')}{input('Hora','time','19:00','time')}</div>
+            {input('Local','court',SPORTS[manual.sport].venue)}
+          </div>
+          <p className="text-muted">O acesso do mesário será criado ao salvar.</p>
+        </>}
         {k === 'Agendar partida' && <><p className="text-muted">{m && `${nameOf(m.home)} × ${nameOf(m.away)} · ${m.sport}`}</p><div className="grid grid-cols-2 gap-3">{input('Data', 'day', m?.day, 'date')}{input('Hora', 'time', m?.time, 'time')}</div>{input('Local', 'court', m?.court)}</>}
         {k === 'Novo registro' && ADMIN_HEAD[adminTab].map((h, i) => <div key={h}>{input(h, ['a', 'b', 'c'][i])}</div>)}
         {actions}
@@ -369,9 +464,9 @@ export default function App() {
     const total = subs.length, approved = subs.filter(e => e.status === 'Aprovada').length
     const shortcuts: [string, string, () => void][] = manager
       ? [['plus', 'Nova inscrição', () => open('Nova inscrição')], ['plus', `Novo atleta${cfg ? ` de ${sport}` : ''}`, () => open('Novo atleta')], ['users', 'Meu elenco', () => go(`/clubes/${MY_CLUB}`)], ['file', 'Resultados', () => go('/resultados')]]
-      : [['plus', `Nova competição${cfg ? ` de ${sport}` : ''}`, () => open('Nova competição')], ['activity', 'Súmula digital', () => go('/partidas')], ['file', 'Emitir boletim', () => go('/resultados')], ['bracket', 'Gerar chaveamento', () => go('/tabelas')]]
+      : [[isAdmin ? 'trophy' : 'plus', isAdmin ? 'Campeonatos' : 'Nova partida', () => isAdmin ? go('/campeonatos') : open('Nova partida')], ['activity', 'Súmula digital', () => go('/partidas')], ['file', 'Emitir boletim', () => go('/resultados')], ['bracket', 'Gerar chaveamento', () => go('/tabelas')]]
     return <>
-      <PageTitle title="Visão geral" context={cfg ? sport : 'Multiesporte'} sub={cfg ? `${formatOf(sport as Sport, cfg.defaults)} · ${cfg.onCourt} em quadra · ${cfg.pointsRule}` : 'Todas as modalidades. Escolha uma para configurar o painel para ela.'} action={<Btn kind="lime" onClick={shortcuts[0][2]}><Icon name="plus" size={16} />{shortcuts[0][1]}</Btn>} />
+      <PageTitle title="Visão geral" context={cfg ? sport : 'Multiesporte'} sub={cfg ? `${formatSummary(sport as Sport)} · ${cfg.onCourt} em quadra · ${cfg.pointsRule}` : 'Todas as modalidades. Escolha uma para configurar o painel para ela.'} action={<Btn kind="lime" onClick={shortcuts[0][2]}><Icon name="plus" size={16} />{shortcuts[0][1]}</Btn>} />
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-[3px] border border-line bg-line lg:grid-cols-4">
         {kpis.map(([label, value, detail], i) => <div key={label} className="bg-panel px-4 py-3.5"><p className="font-mono text-[11px] tracking-[.08em] text-muted uppercase">{label}</p><p className={`mt-1 font-display text-[40px] leading-none font-bold tabular-nums ${i === 0 && live.length && cfg ? 'text-acid' : ''}`}>{value}</p><p className="mt-1 text-[13px] text-dim">{detail}</p></div>)}
       </div>
@@ -415,7 +510,7 @@ export default function App() {
             </div>
           </Panel>
           <Panel title="Atalhos operacionais"><div className="grid gap-px bg-line">{shortcuts.map(([icon, label, fn]) => <button key={label} onClick={fn} className="flex min-h-11 items-center gap-3 bg-panel px-4 text-left hover:bg-inset hover:text-acid"><Icon name={icon} size={16} className="text-muted" /><span className="flex-1">{label}</span><Icon name="chevron" size={14} className="text-dim" /></button>)}</div></Panel>
-          {!cfg && <Panel title="Modalidades"><ul className="divide-y divide-line">{sports.map(s => { const g = roleMatches.filter(m => m.sport === s); return <li key={s}><button onClick={() => setSport(s)} className="grid w-full grid-cols-[22px_1fr_auto_auto] items-center gap-3 px-4 py-2.5 text-left hover:bg-inset"><Icon name={SPORTS[s].icon} size={18} className="text-acid" /><span><strong className="font-display text-[17px] uppercase">{s}</strong><span className="block font-mono text-[11px] text-dim">{formatOf(s, SPORTS[s].defaults)}</span></span><span className="font-mono text-xs text-muted">{roleComps.filter(c => c.sport === s).length} comp.</span>{g.some(m => m.status === 'live') ? <Tag tone="lime" dot>Live</Tag> : <Tag>{g.filter(m => m.status === 'next').length} jogos</Tag>}</button></li> })}</ul></Panel>}
+          {!cfg && <Panel title="Modalidades"><ul className="divide-y divide-line">{available.map(s => { const g = roleMatches.filter(m => m.sport === s); return <li key={s}><button onClick={() => setSport(s)} className="grid w-full grid-cols-[22px_1fr_auto_auto] items-center gap-3 px-4 py-2.5 text-left hover:bg-inset"><Icon name={SPORTS[s].icon} size={18} className="text-acid" /><span><strong className="font-display text-[17px] uppercase">{s}</strong><span className="block font-mono text-[11px] text-dim">{formatSummary(s)}</span></span><span className="font-mono text-xs text-muted">{roleComps.filter(c => c.sport === s).length} comp.</span>{g.some(m => m.status === 'live') ? <Tag tone="lime" dot>Live</Tag> : <Tag>{g.filter(m => m.status === 'next').length} jogos</Tag>}</button></li> })}</ul></Panel>}
         </div>
       </div>
     </>
@@ -425,7 +520,8 @@ export default function App() {
     const list = comps.filter(c => search(c.name))
     const queue = subs.filter(e => (!filter || e.status === filter) && search(`${nameOf(e.club)} ${compName(e.competition)}`)).sort((a, b) => Number(b.status === 'Pendente') - Number(a.status === 'Pendente'))
     return <>
-      <PageTitle title="Competições & Inscrições" context={cfg ? sport : undefined} action={!manager ? <Btn kind="lime" onClick={() => open('Nova competição')}><Icon name="plus" size={16} />Criar competição{cfg ? ` de ${sport}` : ''}</Btn> : <Btn kind="lime" onClick={() => open('Nova inscrição')}><Icon name="plus" size={16} />Nova inscrição</Btn>} />
+      {organizer && account && <Panel title="Regulamento geral" action={<Tag>Zenith</Tag>}><p className="whitespace-pre-wrap p-4">{account.rules}</p></Panel>}
+      <PageTitle title="Competições & Inscrições" context={cfg ? sport : undefined} action={isAdmin ? <Btn kind="lime" onClick={() => go('/campeonatos')}>Configurar campeonatos</Btn> : <Btn kind="lime" disabled={!comps.some(c => c.open)} onClick={() => open('Nova inscrição')}><Icon name="plus" size={16} />Nova inscrição</Btn>} />
       <div className="grid gap-2 sm:grid-cols-[1fr_220px]"><input aria-label="Buscar" placeholder="Buscar clube ou competição…" className={field} value={query} onChange={e => setQuery(e.target.value)} /><select aria-label="Situação" className={field} value={filter} onChange={e => setFilter(e.target.value)}><option value="">Todas as situações</option><option>Pendente</option><option>Aprovada</option><option>Rejeitada</option></select></div>
       <Panel title={manager ? 'Minhas inscrições' : 'Fila de inscrições / aprovação'} action={<span className="font-mono text-[11px] text-alert">{pending.length} PENDENTES</span>}>
         {queue.length ? <Table label="Fila de inscrições" head={['Clube', 'Competição', ...(cfg ? [] : ['Modalidade']), ['Atletas', 'text-right'], 'Documentos', 'Status', ['Ações', 'text-right']]}>
@@ -453,7 +549,7 @@ export default function App() {
   function competitionDetail(c: Competition) {
     const g = gamesOf(c.id).filter(m => !manager || m.home === MY_CLUB || m.away === MY_CLUB)
     return <>
-      <PageTitle title={c.name} context={c.sport} sub={`${c.season} · ${c.phase} · ${formatOf(c.sport, c.settings)}`} action={manager ? (c.open && <Btn kind="lime" onClick={() => open('Nova inscrição', undefined, c.id)}>Inscrever Aurora EC</Btn>) : <><Btn onClick={() => { setCompetitions(all => all.map(x => (x.id === c.id ? { ...x, open: !x.open } : x))); report(`${c.name}: inscrições ${c.open ? 'encerradas' : 'abertas'}.`) }}>{c.open ? 'Encerrar inscrições' : 'Abrir inscrições'}</Btn><Btn onClick={() => open('Editar competição', c.id)}><Icon name="edit" size={16} />Editar</Btn><Btn kind="lime" onClick={() => { setSelected(c.id); go('/tabelas') }}>Tabela & chaves</Btn></>} />
+      <PageTitle title={c.name} context={c.sport} sub={`${c.season} · ${c.phase} · ${formatOf(c.sport, c.settings)}`} action={manager ? (c.open && <Btn kind="lime" onClick={() => open('Nova inscrição', undefined, c.id)}>Inscrever Aurora EC</Btn>) : <><Btn onClick={() => { setCompetitions(all => all.map(x => (x.id === c.id ? { ...x, open: !x.open } : x))); report(`${c.name}: inscrições ${c.open ? 'encerradas' : 'abertas'}.`) }}>{c.open ? 'Encerrar inscrições' : 'Abrir inscrições'}</Btn>{isAdmin && <Btn onClick={() => open('Editar competição', c.id)}><Icon name="edit" size={16} />Editar</Btn>}<Btn kind="lime" onClick={() => { setSelected(c.id); go('/tabelas') }}>Tabela & chaves</Btn></>} />
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <Panel title="Regulamento" action={<Btn size="sm" kind="ghost" onClick={() => go(`/campeonatos/${c.id}/boletim`)}>Boletim oficial <Icon name="arrowUp" size={14} /></Btn>}><p className="p-4 leading-relaxed whitespace-pre-wrap">{c.rules}</p></Panel>
         <Panel title="Parâmetros da modalidade"><dl className="divide-y divide-line">{[['Modalidade', c.sport], ['Formato', formatOf(c.sport, c.settings)], ['Em quadra', SPORTS[c.sport].onCourt], ['Elenco máximo', SPORTS[c.sport].roster], ['Pontuação', SPORTS[c.sport].pointsRule], ['Módulo JIFS', c.jifs ? 'Ativo' : 'Inativo']].map(([a, b]) => <div key={a} className="flex justify-between gap-3 px-4 py-2"><dt className="font-mono text-xs text-muted uppercase">{a}</dt><dd className="text-right">{b}</dd></div>)}</dl></Panel>
@@ -470,15 +566,15 @@ export default function App() {
     const clubsList = visibleClubs.filter(c => search(`${c.name} ${c.city}`))
     return <>
       <PageTitle title={clubDetail ? clubDetail.name : 'Clubes & Atletas'} context={cfg ? sport : undefined} sub={clubDetail ? `${clubDetail.city} · ${athletes.filter(a => a.club === clubDetail.id).length} atletas em ${new Set(athletes.filter(a => a.club === clubDetail.id).map(a => a.sport)).size} modalidades` : undefined}
-        action={<>{clubDetail && <Btn onClick={() => open('Editar clube', clubDetail.id)}><Icon name="edit" size={16} />Editar clube</Btn>}{!clubDetail && !manager && <Btn onClick={() => open('Novo clube')}>Novo clube</Btn>}<Btn kind="lime" onClick={() => open('Novo atleta', undefined, clubDetail?.id)}><Icon name="plus" size={16} />Novo atleta{cfg ? ` · ${sport}` : ''}</Btn></>} />
+        action={!organizer && <>{clubDetail && <Btn onClick={() => open('Editar clube', clubDetail.id)}><Icon name="edit" size={16} />Editar clube</Btn>}{!clubDetail && !manager && <Btn onClick={() => open('Novo clube')}>Novo clube</Btn>}<Btn kind="lime" onClick={() => open('Novo atleta', undefined, clubDetail?.id)}><Icon name="plus" size={16} />Novo atleta{cfg ? ` · ${sport}` : ''}</Btn></>} />
       <div className="flex flex-wrap items-center gap-2">
         <div role="tablist" aria-label="Seções" className="flex border border-line2">{tabsList.map(t => <button role="tab" aria-selected={clubTab === t} key={t} onClick={() => { setClubTab(t); setQuery(''); setFilter('') }} className={`min-h-10 px-3.5 font-semibold ${clubTab === t ? 'bg-panel text-acid shadow-[inset_0_-2px_0_#b8f33d]' : 'text-muted hover:text-ink'}`}>{t}</button>)}</div>
         <input aria-label="Buscar" placeholder={clubTab === 'Clubes' ? 'Buscar clube ou cidade…' : 'Buscar atleta…'} className={`${field} min-w-[200px] flex-1`} value={query} onChange={e => setQuery(e.target.value)} />
         {clubTab !== 'Clubes' && cfg && <select aria-label="Posição" className={`${field} w-auto`} value={filter} onChange={e => setFilter(e.target.value)}><option value="">Todas as posições</option>{cfg.positions.map(p => <option key={p}>{p}</option>)}</select>}
       </div>
-      {clubTab === 'Clubes' ? (clubsList.length ? <Panel><Table label="Clubes" head={['Clube', 'Cidade', ['Atletas', 'text-right'], 'Modalidades', ['', 'text-right']]}>{clubsList.map(c => { const own = athletes.filter(a => a.club === c.id && inSport(a.sport)); return <tr key={c.id} className="hover:bg-inset"><td><span className="flex items-center gap-2"><Crest club={c} /><strong>{c.name}</strong></span></td><td className="text-muted">{c.city}</td><td className="text-right font-mono">{own.length}</td><td><span className="flex gap-1.5 text-muted">{[...new Set(own.map(a => a.sport))].map(s => <Icon key={s} name={SPORTS[s].icon} size={15} />)}</span></td><td className="text-right"><Btn size="sm" onClick={() => go(`/clubes/${c.id}`)}>Abrir</Btn></td></tr> })}</Table></Panel> : <Empty />)
+      {clubTab === 'Clubes' ? (clubsList.length ? <Panel><Table label="Clubes" head={['Clube', 'Cidade', ['Atletas', 'text-right'], 'Modalidades', ['', 'text-right']]}>{clubsList.map(c => { const own = visibleAthletes.filter(a => a.club === c.id && inSport(a.sport)); return <tr key={c.id} className="hover:bg-inset"><td><span className="flex items-center gap-2"><Crest club={c} /><strong>{c.name}</strong></span></td><td className="text-muted">{c.city}</td><td className="text-right font-mono">{own.length}</td><td><span className="flex gap-1.5 text-muted">{[...new Set(own.map(a => a.sport))].map(s => <Icon key={s} name={SPORTS[s].icon} size={15} />)}</span></td><td className="text-right"><Btn size="sm" onClick={() => go(`/clubes/${c.id}`)}>Abrir</Btn></td></tr> })}</Table></Panel> : <Empty />)
         : !scoped.length ? <Empty /> : clubTab === 'JIFS · Saúde' ? <Panel title="Documentação JIFS" action={<Tag tone="lime">Módulo ativo</Tag>}>
-          <Table label="Documentação JIFS" head={['Atleta', 'Modalidade', 'Menor', ...JIFS_DOCS]}>{scoped.map(a => <tr key={a.id}><td className="font-semibold">{a.name}</td><td className="text-muted">{a.sport}</td><td className="font-mono text-xs">{a.minor ? 'SIM' : 'NÃO'}</td>{JIFS_DOCS.map((d, i) => <td key={d}>{i === 2 && !a.minor ? <span className="font-mono text-xs text-dim">N/A</span> : <label className="inline-flex min-h-8 items-center gap-2"><input type="checkbox" aria-label={`${d} de ${a.name}`} checked={a.docs[i]} onChange={() => setAthletes(all => all.map(x => (x.id === a.id ? { ...x, docs: x.docs.map((y, j) => (j === i ? !y : y)) } : x)))} className="size-[18px] accent-[#b8f33d]" /><span className={`font-mono text-xs ${a.docs[i] ? 'text-acid' : 'text-alert'}`}>{a.docs[i] ? 'OK' : 'PENDENTE'}</span></label>}</td>)}</tr>)}</Table>
+          <Table label="Documentação JIFS" head={['Atleta', 'Modalidade', 'Menor', ...JIFS_DOCS]}>{scoped.map(a => <tr key={a.id}><td className="font-semibold">{a.name}</td><td className="text-muted">{a.sport}</td><td className="font-mono text-xs">{a.minor ? 'SIM' : 'NÃO'}</td>{JIFS_DOCS.map((d, i) => <td key={d}>{i === 2 && !a.minor ? <span className="font-mono text-xs text-dim">N/A</span> : <label className="inline-flex min-h-8 items-center gap-2"><input type="checkbox" aria-label={`${d} de ${a.name}`} disabled={organizer} checked={a.docs[i]} onChange={() => setAthletes(all => all.map(x => (x.id === a.id ? { ...x, docs: x.docs.map((y, j) => (j === i ? !y : y)) } : x)))} className="size-[18px] accent-[#b8f33d]" /><span className={`font-mono text-xs ${a.docs[i] ? 'text-acid' : 'text-alert'}`}>{a.docs[i] ? 'OK' : 'PENDENTE'}</span></label>}</td>)}</tr>)}</Table>
         </Panel> : <Panel><Table label="Atletas" head={[['Nº', 'w-14'], 'Atleta', 'Posição', ...(cfg ? [] : ['Modalidade']), ...(clubDetail ? [] : ['Clube']), 'Situação', ['', 'text-right']]}>{scoped.sort((a, b) => a.number - b.number).map(a => <tr key={a.id} className="hover:bg-inset">
           <td className="font-display text-xl font-bold text-acid tabular-nums">{a.number}</td>
           <td><strong>{a.name}</strong>{a.minor && <span className="ml-2 font-mono text-[11px] text-alert">SUB-18</span>}<span className="block font-mono text-[11px] text-dim">{a.id}</span></td>
@@ -486,7 +582,7 @@ export default function App() {
           {!cfg && <td><span className="flex items-center gap-1.5 text-muted"><Icon name={SPORTS[a.sport].icon} size={14} />{a.sport}</span></td>}
           {!clubDetail && <td><button className="hover:text-acid" onClick={() => go(`/clubes/${a.club}`)}>{nameOf(a.club)}</button></td>}
           <td><Tag tone={a.status === 'Regular' ? 'lime' : a.status === 'Pendente' ? 'warn' : 'danger'}>{a.status}</Tag></td>
-          <td className="text-right"><Btn size="sm" kind="ghost" onClick={() => open('Editar atleta', a.id)}>Editar</Btn></td>
+          <td className="text-right">{!organizer && <Btn size="sm" kind="ghost" onClick={() => open('Editar atleta', a.id)}>Editar</Btn>}</td>
         </tr>)}</Table></Panel>}
     </>
   }
@@ -515,7 +611,7 @@ export default function App() {
   function matchesPage() {
     const list = games.filter(m => !filter || m.status === filter).sort((a, b) => ['live', 'next', 'done'].indexOf(a.status) - ['live', 'next', 'done'].indexOf(b.status) || (a.day + a.time).localeCompare(b.day + b.time))
     return <>
-      <PageTitle title="Operar partida" context={cfg ? sport : undefined} sub={cfg ? `CourtScore configurado para ${sport.toLowerCase()}: ${formatOf(sport as Sport, cfg.defaults)} · ${cfg.scoring.length > 1 ? 'pontuação +1/+2/+3' : sport === 'Vôlei' ? 'pontos por set' : 'gols'}${cfg.foulLimit ? ` · limite de ${cfg.foulLimit} faltas por período` : ''}` : 'Selecione uma partida; o CourtScore se adapta à modalidade dela.'} />
+      <PageTitle title="Partidas" action={!manager && <Btn kind="lime" disabled={!comps.length} onClick={() => open('Nova partida')}><Icon name="plus" size={16} />Nova partida</Btn>} context={cfg ? sport : undefined} sub={cfg ? `CourtScore configurado para ${sport.toLowerCase()}: ${formatSummary(sport as Sport)} · ${cfg.scoring.length > 1 ? 'pontuação +1/+2/+3' : sport === 'Vôlei' ? 'pontos por set' : 'gols'}${cfg.foulLimit ? ` · limite de ${cfg.foulLimit} faltas por período` : ''}` : 'Selecione uma partida; o CourtScore se adapta à modalidade dela.'} />
       <div role="group" aria-label="Status" className="flex flex-wrap gap-1">{[['', 'Todas'], ['live', 'Ao vivo'], ['next', 'Agendadas'], ['done', 'Encerradas']].map(([v, l]) => <Btn key={v} size="sm" kind={filter === v ? 'outline' : 'ghost'} aria-pressed={filter === v} onClick={() => setFilter(v)}>{l} <span className="font-mono text-xs text-dim">{v ? games.filter(m => m.status === v).length : games.length}</span></Btn>)}</div>
       {list.length ? <Panel><Table label="Partidas" head={['Status', 'Partida', ...(cfg ? [] : ['Modalidade']), 'Competição', 'Data', ['Placar', 'text-right'], ['', 'text-right']]}>{list.map(m => <tr key={m.id} className="hover:bg-inset">
         <td><Tag tone={m.status === 'live' ? 'lime' : m.status === 'next' ? 'neutral' : 'neutral'} dot={m.status === 'live'}>{m.status === 'live' ? 'Ao vivo' : m.status === 'next' ? 'Agendada' : 'Encerrada'}</Tag></td>
@@ -524,7 +620,7 @@ export default function App() {
         <td className="text-muted">{compName(m.competition)}<span className="block text-[13px] text-dim">{m.phase}</span></td>
         <td className="font-mono text-xs whitespace-nowrap text-muted">{dateLabel(m.day)} · {m.time}</td>
         <td className={`text-right font-display text-xl font-bold tabular-nums ${m.status === 'live' ? 'text-acid' : ''}`}>{m.status === 'next' ? <span className="text-dim">– : –</span> : m.score.join(' : ')}</td>
-        <td className="text-right"><Btn size="sm" kind={m.status === 'live' && !manager ? 'lime' : 'normal'} onClick={() => toMatch(m)}>{manager ? 'Ver' : m.status === 'done' ? 'Súmula' : 'Operar'}</Btn></td>
+        <td className="text-right"><div className="flex justify-end gap-2">{!manager && m.status !== 'done' && <Btn size="sm" onClick={() => open('Acesso do mesário', m.id)}>Ver acesso</Btn>}<Btn size="sm" kind={m.status === 'live' && !manager ? 'lime' : 'normal'} onClick={() => toMatch(m)}>{manager ? 'Ver' : m.status === 'done' ? 'Súmula' : 'Operar'}</Btn></div></td>
       </tr>)}</Table></Panel> : <Empty />}
     </>
   }
@@ -546,7 +642,7 @@ export default function App() {
     if (bulletin) return <>
       <PageTitle title="Boletim oficial" context={bulletin.sport} sub={<span className="font-mono text-xs">/campeonatos/{bulletin.id}/boletim</span>} action={<><Btn onClick={() => window.print()}><Icon name="printer" size={16} />Imprimir</Btn><Btn kind="lime" disabled={!done.length} onClick={() => exportCsv(done, `boletim-${bulletin.id}.csv`)}><Icon name="download" size={16} />Exportar CSV</Btn></>} />
       <article className="print-full grid gap-4 rounded-[3px] border border-line2 bg-panel p-4 sm:p-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4"><Brand /><div className="text-right font-mono text-xs text-muted"><p className="text-ink">BOLETIM Nº {pad(done.length)}/{bulletin.season}</p><p>Emitido {new Date().toLocaleDateString('pt-BR')} {now()}</p><p>{PEOPLE[role][0]} · {role}</p></div></header>
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4"><Brand /><div className="text-right font-mono text-xs text-muted"><p className="text-ink">BOLETIM Nº {pad(done.length)}/{bulletin.season}</p><p>Emitido {new Date().toLocaleDateString('pt-BR')} {now()}</p><p>{person[0]} · {role}</p></div></header>
         <div><h2 className="font-display text-3xl font-bold uppercase">{bulletin.name}</h2><p className="text-muted">{bulletin.sport} · {formatOf(bulletin.sport, bulletin.settings)} · Fase atual: {bulletin.phase}</p></div>
         <section className="border border-line"><h3 className="border-b border-line px-4 py-2 font-display font-bold uppercase">Resultados oficiais</h3>{resultsTable}</section>
         <Standings sport={bulletin.sport} rows={rank(gamesOf(bulletin.id).filter(m => m.phase === phases[0]), bulletin.sport, teamsOf(bulletin.id))} name={nameOf} />
@@ -589,6 +685,12 @@ export default function App() {
     if (scenario === 'error') return <Empty type="error" action={<Btn kind="lime" onClick={() => setScenario('loading')}>Tentar novamente</Btn>} />
     if (scenario === 'loading') return <Skeleton />
     if (scenario === 'empty') return <Empty detail="A API retornou uma lista vazia para este módulo." action={<Btn onClick={() => setScenario('normal')}>Restaurar dados</Btn>} />
+    if (isAdmin && path === '/campeonatos') return <Championships events={catalog} competitions={competitions}
+      save={event => {
+        setEvents(all => [event, ...all.filter(x => x.name !== event.name)])
+        report('Campeonato atualizado · ' + event.name)
+      }}
+      configure={(name, id) => open(id ? 'Editar competição' : 'Nova competição', id, name)} />
     if (path === '/') return dashboard()
     if (path === '/competicoes' || path === '/inscricoes') return competitionsPage()
     if (compDetail) return competitionDetail(compDetail)
@@ -596,7 +698,7 @@ export default function App() {
     if (path === '/tabelas') return tablesPage()
     if (match) return <>
       <div className="flex flex-wrap items-center gap-2"><Btn size="sm" kind="ghost" onClick={() => go('/partidas')}><Icon name="arrow" size={14} className="rotate-180" />Partidas</Btn><span className="font-mono text-xs text-dim">/ {match.id}</span></div>
-      <Court key={match.id} m={match} settings={settingsOf(match)} update={updateMatch} club={club} competition={compName(match.competition)} canEdit={!manager} />
+      <Court key={match.id} m={match} settings={settingsOf(match)} update={updateMatch} club={club} competition={compName(match.competition)} canEdit={editing} />
     </>
     if (path === '/partidas') return matchesPage()
     if (path === '/resultados' || bulletin) return resultsPage()
@@ -606,25 +708,77 @@ export default function App() {
   }
 
   // ---------- Login ----------
-  if ((session === 'out' || path === '/login') && !isPublic) return <main className="grid min-h-dvh lg:grid-cols-[1fr_480px]">
-    <section className="hidden flex-col justify-between border-r border-line bg-rail p-10 lg:flex">
-      <Brand />
-      <div><p className="font-mono text-xs tracking-[.2em] text-acid">GESTÃO · COMPETIÇÃO · TEMPO REAL</p><h1 className="mt-3 font-display text-6xl leading-[.95] font-bold uppercase">O sistema operacional<br />do esporte.</h1></div>
-      <ul className="grid grid-cols-5 border border-line">{sports.map(s => <li key={s} className="grid justify-items-center gap-2 border-r border-line py-4 text-muted last:border-0"><Icon name={SPORTS[s].icon} size={22} className="text-acid" /><span className="font-display font-bold uppercase">{s}</span></li>)}</ul>
-    </section>
-    <section className="grid place-items-center p-6">
-      <form className="grid w-full max-w-sm gap-4" onSubmit={e => { e.preventDefault(); const pass = String(new FormData(e.currentTarget).get('password') || ''); if (pass.length < 6) { setReauthError('Credenciais inválidas (HTTP 401). A senha deve ter ao menos 6 caracteres.'); return } setReauthError(''); setSession('ready'); setScenario('normal'); go('/'); setToast(`Sessão iniciada · ${role}`) }}>
-        <div className="lg:hidden"><Brand /></div>
-        <div><h2 className="font-display text-3xl font-bold uppercase">Entrar</h2><p className="text-muted">Painel web · autenticação JWT</p></div>
-        {reauthError && <p role="alert" className="border border-[#5a2c25] bg-[#1d1210] p-3 text-danger">{reauthError}</p>}
-        <Label name="Perfil (simulação)"><select className={field} value={role} onChange={e => setRole(e.target.value as Role)}>{roles.map(r => <option key={r}>{r}</option>)}</select></Label>
-        <Label name="E-mail"><input key={role} name="email" type="email" required defaultValue={PEOPLE[role][2]} className={field} autoComplete="username" /></Label>
-        <Label name="Senha" hint="Protótipo: qualquer senha com 6+ caracteres."><input name="password" type="password" required defaultValue="zenith26" className={field} autoComplete="current-password" /></Label>
-        <Btn type="submit" kind="lime">Entrar <Icon name="arrow" size={16} /></Btn>
-        <button type="button" onClick={() => go('/portal')} className="flex items-center justify-center gap-2 text-muted hover:text-acid"><Icon name="globe" size={16} />Portal público (sem login)</button>
-      </form>
-    </section>
+  const targetRole = path === '/organizador' ? 'Organizador' : loginRole
+  function logout() {
+    sessionStorage.removeItem('zenith.profile')
+    sessionStorage.removeItem('zenith.organizer')
+    setIdentity(null)
+    setSession('out')
+    setLoginRole(role)
+    setMenu(false)
+    setDraft(null)
+    go('/login')
+  }
+  function login(data: FormData) {
+    if (desk) return enterDesk(data)
+    const email = String(data.get('email')).trim().toLowerCase()
+    const password = String(data.get('password'))
+    const valid = targetRole === 'Organizador'
+      ? events.some(x => x.email === email && x.password && x.password === password)
+      : email === PEOPLE[targetRole][2] && password === 'zenith26'
+    if (!valid) return setReauthError('E-mail ou senha inválidos. Confira o acesso fornecido pela Zenith.')
+    const credentials = targetRole === 'Organizador' ? { email, password } : null
+    sessionStorage.setItem('zenith.organizer', JSON.stringify(credentials))
+    sessionStorage.setItem('zenith.profile', targetRole)
+    setIdentity(credentials)
+    setLoginRole(targetRole)
+    setRole(targetRole)
+    setSport('Todas')
+    setReauthError('')
+    setScenario('normal')
+    setSession('ready')
+    go(targetRole === 'Administrador' ? '/campeonatos' : '/')
+  }
+  const desk = path === '/mesa' || (path !== '/organizador' && deskLogin)
+  function enterDesk(data: FormData) {
+    const identity = { id: String(data.get('email')).trim().toUpperCase(), password: String(data.get('password')), name: String(data.get('operator')).trim() }
+    const game = matches.find(m => validAccess(m, identity))
+    if (!game || game.status === 'done' || identity.name.length < 2) return setReauthError('Confira seu nome e o acesso de uma partida ainda não encerrada.')
+    sessionStorage.removeItem('zenith.organizer')
+    sessionStorage.removeItem('zenith.profile')
+    sessionStorage.setItem('zenith.desk', JSON.stringify(identity))
+    setMatches(all => all.map(m => validAccess(m, identity) ? { ...m, log: [now() + ' · Mesário: ' + identity.name, ...m.log] } : m))
+    setOperator(identity)
+    setReauthError('')
+    go('/mesa')
+  }
+  if (operator) return <main className="mx-auto grid max-w-[1500px] gap-5 p-3 sm:p-6">
+    <header className="flex flex-wrap items-center gap-3 border-b border-line pb-4">
+      <Brand /><Tag tone="lime">Mesário</Tag><span className="text-muted">{operator.name} · {operator.id}</span>
+      <Btn className="ml-auto" onClick={() => {
+        sessionStorage.removeItem('zenith.desk')
+        setOperator(null); setSession('out'); setDeskLogin(false); go('/login')
+      }}>Sair</Btn>
+    </header>
+    {assigned ? <>
+      {assigned.status !== 'done' && !editing && <p className="text-alert">Outra aba está operando esta partida. Feche a operação anterior para assumir.</p>}
+      <Court key={assigned.id} m={assigned} settings={settingsOf(assigned)} update={updateMatch} club={club} competition={compName(assigned.competition)} canEdit={editing && assigned.status !== 'done'} />
+    </> : <Empty title="Acesso indisponível" detail="Solicite o acesso atualizado ao organizador." />}
   </main>
+  if ((path === '/organizador' || (organizer && !account) || path === '/mesa' || session === 'out' || path === '/login') && !isPublic) return <Login
+    key={path}
+    profile={desk ? 'Mesário' : targetRole}
+    fixed={path === '/organizador' || path === '/mesa'}
+    demoEmail={!desk && targetRole !== 'Organizador' ? PEOPLE[targetRole][2] : undefined}
+    error={reauthError || (organizer && !account && session !== 'out' ? 'Acesso alterado ou revogado. Solicite as credenciais atualizadas à Zenith.' : '')}
+    onLogin={login}
+    onProfile={profile => {
+      if (session !== 'out') logout()
+      setReauthError('')
+      setDeskLogin(profile === 'Mesário')
+      if (profile !== 'Mesário') setLoginRole(profile)
+    }}
+  />
 
   // ---------- Portal público ----------
   if (isPublic) return <div className="min-h-dvh">
@@ -635,17 +789,25 @@ export default function App() {
 
   // ---------- Shell ----------
   const navLink = (label: string, to: string, icon: string, extra?: ReactNode) => {
-    const current = to === '/' ? path === '/' : path.startsWith(to) || (to === '/resultados' && route[0] === 'campeonatos') || (to === '/competicoes' && path === '/inscricoes')
+    const current = to === '/' ? path === '/' : path.startsWith(to) || (to === '/resultados' && route[0] === 'campeonatos' && !!route[1]) || (to === '/competicoes' && path === '/inscricoes')
     return <a key={to} href={`#${to}`} title={label} aria-current={current ? 'page' : undefined} onClick={() => setDrawer(false)} className={`relative flex min-h-10 items-center gap-3 rounded-[2px] px-3 text-[14px] lg:justify-center lg:px-0 xl:justify-start xl:px-3 ${current ? 'bg-panel font-semibold text-acid shadow-[inset_2px_0_0_#b8f33d]' : 'text-muted hover:bg-panel hover:text-ink'}`}>
       <Icon name={icon} size={17} /><span className="flex-1 lg:sr-only xl:not-sr-only">{label}</span>{extra}
     </a>
   }
+  const scope = (compact = false) => <div className="grid min-w-0 gap-3">
+    <div className="min-w-0"><p className="font-mono text-[10px] tracking-widest text-dim uppercase">Campeonato</p><p className="mt-1 break-words font-display font-bold text-acid">{current}</p></div>
+    <Label name="Modalidade"><select className={field} value={sport} onChange={e => { setSport(e.target.value as SportFilter); setFilter(''); if (route[1]) go('/') }}>
+      <option value="Todas">{compact ? 'Todas' : 'Todas as modalidades'}</option>{available.map(s => <option key={s} value={s}>{s}{!compact && liveCounts[s] ? ' · ' + liveCounts[s] + ' ao vivo' : ''}</option>)}
+    </select></Label>
+  </div>
   return <div className="min-h-dvh">
     <a href="#conteudo" onClick={e => { e.preventDefault(); document.getElementById('conteudo')?.focus() }} className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-acid focus:p-3 focus:text-base">Pular para o conteúdo</a>
     {drawer && <button aria-label="Fechar navegação" className="fixed inset-0 z-30 bg-black/70 lg:hidden" onClick={() => setDrawer(false)} />}
     <aside id="zenith-nav" className={`no-print fixed inset-y-0 left-0 z-40 w-[232px] flex-col border-r border-line bg-rail lg:flex lg:w-16 xl:w-[232px] ${drawer ? 'flex' : 'hidden'}`}>
-      <div className="flex h-14 shrink-0 items-center border-b border-line px-4 lg:justify-center lg:px-0 xl:justify-start xl:px-4"><a href="#/" aria-label="Zenith Sports OS — visão geral"><Brand className="lg:hidden xl:flex" /><Brand compact className="hidden lg:flex xl:hidden" /></a><Btn kind="ghost" size="sm" className="ml-auto lg:hidden" onClick={() => setDrawer(false)} aria-label="Fechar navegação"><Icon name="x" /></Btn></div>
+      <div className="flex h-14 shrink-0 items-center border-b border-line px-4 lg:justify-center lg:px-0 xl:justify-start xl:px-4"><a href="#/" aria-label="Zenith Sports OS — visão geral"><Brand /></a><Btn kind="ghost" size="sm" className="ml-auto lg:hidden" onClick={() => setDrawer(false)} aria-label="Fechar navegação"><Icon name="x" /></Btn></div>
       <nav aria-label="Navegação principal" className="flex min-h-0 grow flex-col gap-0.5 overflow-y-auto p-2">
+        {role === 'Organizador' && <div className="mb-2 hidden border-b border-line px-2 py-3 xl:block">{scope()}</div>}
+        {isAdmin && navLink('Campeonatos', '/campeonatos', 'trophy')}
         {NAV.filter(n => !(manager && n.path === '/tabelas')).map(n => navLink(n.label, n.path, n.icon, n.path === '/partidas' && live.length > 0 ? <span className="font-mono text-[11px] text-acid lg:absolute lg:top-1 lg:right-1.5 xl:static">{live.length}</span> : undefined))}
         <p className="mt-4 mb-1 px-3 font-mono text-[10px] tracking-[.14em] text-dim lg:sr-only xl:not-sr-only">MÓDULOS</p>
         {!manager && navLink('Hospedagem JIFS', '/hospedagens', 'bed', !hasJifs ? <span className="font-mono text-[10px] text-dim lg:hidden xl:inline">OFF</span> : undefined)}
@@ -661,33 +823,33 @@ export default function App() {
       <header className="no-print sticky top-0 z-20 border-b border-line bg-base/95 backdrop-blur">
         <div className="flex h-14 items-center gap-2 px-3 sm:px-5">
           <Btn kind="ghost" size="sm" className="lg:hidden" aria-label="Abrir navegação" aria-expanded={drawer} aria-controls="zenith-nav" onClick={() => setDrawer(true)}><Icon name="menu" /></Btn>
-          <nav aria-label="Trilha" className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted"><Icon name="grid" size={14} className="hidden sm:block" /><span className="hidden sm:inline">{cfg ? sport : 'Multiesporte'}</span><Icon name="chevron" size={12} className="hidden sm:block" /><span className="truncate text-ink">{clubDetail?.name || compDetail?.name || (bulletin ? 'Boletim oficial' : match ? `Partida ${match.id}` : [...NAV, { label: 'Hospedagem JIFS', path: '/hospedagens' }, { label: 'Financeiro & Admin', path: '/administracao' }].find(n => n.path === path)?.label || 'Painel')}</span></nav>
-          <span className="ml-auto hidden items-center gap-1.5 border border-[#3f5419] px-2 py-1 font-mono text-[11px] text-acid md:flex" title="Fonte oficial: API. Neste protótipo os dados são simulados."><i className="size-1.5 rounded-full bg-acid" />API // ONLINE</span>
+          <nav aria-label="Trilha" className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted"><Icon name="grid" size={14} className="hidden sm:block" /><span className="hidden sm:inline">{cfg ? sport : 'Multiesporte'}</span><Icon name="chevron" size={12} className="hidden sm:block" /><span className="truncate text-ink">{denied ? 'Acesso negado' : clubDetail?.name || compDetail?.name || (bulletin ? 'Boletim oficial' : match ? `Partida ${match.id}` : [...NAV, { label: 'Campeonatos', path: '/campeonatos' }, { label: 'Hospedagem JIFS', path: '/hospedagens' }, { label: 'Financeiro & Admin', path: '/administracao' }].find(n => n.path === path)?.label || 'Painel')}</span></nav>
+          <span className="ml-auto hidden items-center gap-1.5 border border-[#3f5419] px-2 py-1 font-mono text-[11px] text-acid md:flex" title="Dados armazenados neste navegador."><i className="size-1.5 rounded-full bg-acid" />DEMO LOCAL</span>
           <div className="relative ml-auto md:ml-0">
-            <button onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label={`Sessão: ${PEOPLE[role][0]}, ${role}`} className="flex min-h-10 items-center gap-2 rounded-[2px] px-1.5 hover:bg-panel"><span className="grid size-8 place-items-center border border-line2 bg-panel font-mono text-xs font-semibold text-acid">{PEOPLE[role][1]}</span><span className="hidden text-left leading-tight sm:block"><span className="block text-[13px] font-semibold">{PEOPLE[role][0]}</span><span className="font-mono text-[10px] tracking-wide text-muted uppercase">{role}</span></span><Icon name="down" size={14} className="text-muted" /></button>
+            <button onClick={() => setMenu(!menu)} aria-expanded={menu} aria-label={`Sessão: ${person[0]}, ${role}`} className="flex min-h-10 items-center gap-2 rounded-[2px] px-1.5 hover:bg-panel"><span className="grid size-8 place-items-center border border-line2 bg-panel font-mono text-xs font-semibold text-acid">{person[1]}</span><span className="hidden text-left leading-tight sm:block"><span className="block text-[13px] font-semibold">{person[0]}</span><span className="font-mono text-[10px] tracking-wide text-muted uppercase">{isAdmin ? 'Administrador Zenith' : role}</span></span><Icon name="down" size={14} className="text-muted" /></button>
             {menu && <div className="absolute right-0 z-30 mt-1 grid w-72 gap-3 border border-line2 bg-panel p-3 shadow-[0_12px_30px_rgba(0,0,0,.5)]">
-              <p className="font-mono text-[10px] tracking-[.14em] text-acid">SIMULADOR DE SESSÃO</p>
-              <Label name="Perfil · claims do JWT"><select className={field} value={role} onChange={e => { setRole(e.target.value as Role); setScenario('normal'); setMenu(false); setToast(`Token reemitido · ${e.target.value}`) }}>{roles.map(r => <option key={r}>{r}</option>)}</select></Label>
+              <p className="break-words text-sm text-muted">{person[2]}</p>
+              {isAdmin && <>
               <Label name="Estado do módulo"><select className={field} value={scenario} onChange={e => { setScenario(e.target.value as Scenario); setMenu(false) }}><option value="normal">Dados carregados</option><option value="loading">Carregando (skeleton)</option><option value="empty">Vazio</option><option value="denied">Sem permissão (403)</option><option value="error">Erro de operação (503)</option></select></Label>
+              </>}
               <div className="grid gap-1.5 border-t border-line pt-3">
-                {manager && <Btn size="sm" onClick={() => { setMenu(false); go('/clubes/vertice') }}>Abrir rota de outro clube</Btn>}
-                <Btn size="sm" onClick={() => { setSession('expired'); setMenu(false) }}>Expirar token (401)</Btn>
-                <Btn size="sm" kind="ghost" onClick={() => { setSession('out'); setMenu(false); go('/login') }}>Sair</Btn>
+                {isAdmin && <Btn size="sm" onClick={() => { setSession('expired'); setMenu(false) }}>Expirar token (401)</Btn>}
+                <Btn size="sm" kind="ghost" onClick={logout}>Sair</Btn>
               </div>
             </div>}
           </div>
         </div>
-        <div className="flex items-center gap-3 border-t border-line px-3 py-1.5 sm:px-5">
+        {path === '/campeonatos' ? null : organizer ? <div className="border-t border-line px-3 py-2 xl:hidden [&>div]:grid-cols-2 [&>div>label]:min-w-0 [&_select]:px-1 [&_select]:text-sm">{scope(true)}</div> : <div className="flex items-center gap-3 border-t border-line px-3 py-1.5 sm:px-5">
           <span className="hidden font-mono text-[10px] tracking-[.14em] text-dim md:block">MODALIDADE</span>
           <SportSwitch value={sport} onChange={setSport} counts={liveCounts} />
-        </div>
+        </div>}
       </header>
       {session === 'expired' && <div role="alert" className="no-print flex flex-wrap items-center gap-3 border-b border-[#5b4718] bg-[#16130b] px-3 py-2.5 text-alert sm:px-5"><Icon name="lock" size={18} /><p className="flex-1"><strong>Sessão expirada.</strong> O token JWT expirou. Suas alterações não salvas continuam na tela.</p><Btn size="sm" kind="lime" onClick={() => { setReauthError(''); setDraft({ kind: 'reauth' }) }}>Reautenticar</Btn></div>}
       <main id="conteudo" tabIndex={-1} inert={session === 'expired'} className="mx-auto grid max-w-[1600px] gap-4 px-3 pt-5 pb-10 outline-none sm:px-5 xl:px-6">{workspace()}</main>
     </div>
     {draft?.kind === 'reauth' ? <Modal title="Reautenticar" onClose={() => setDraft(null)}>
       <form className="grid gap-4" onSubmit={e => { e.preventDefault(); if (String(new FormData(e.currentTarget).get('password')).length < 6) { setReauthError('Senha inválida (HTTP 401).'); return } setSession('ready'); setDraft(null); setToast('Token renovado. Você continua de onde parou.') }}>
-        <p className="text-muted">Confirme a senha de <strong className="text-ink">{PEOPLE[role][2]}</strong> para emitir um novo token.</p>
+        <p className="text-muted">Confirme a senha de <strong className="text-ink">{person[2]}</strong> para emitir um novo token.</p>
         {reauthError && <p role="alert" className="text-danger">{reauthError}</p>}
         <Label name="Senha" hint="Protótipo: 6+ caracteres."><input name="password" type="password" required autoFocus className={field} autoComplete="current-password" /></Label>
         <div className="flex justify-end gap-2"><Btn type="button" onClick={() => setDraft(null)}>Cancelar</Btn><Btn kind="lime" type="submit">Renovar sessão</Btn></div>
